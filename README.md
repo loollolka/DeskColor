@@ -1,4 +1,4 @@
-﻿# DeskColor
+# DeskColor
 
 Замена старого окна «Регулировка параметров цвета рабочего стола» из панели NVIDIA.
 
@@ -8,5 +8,27 @@
 - Клавиши «+ / −» для гаммы, яркости, контрастности и интенсивности, сброс, переключение профилей.
 - Трей, автозапуск, надпись на экране, восстановление цветов после сброса игрой или Windows.
 
-Сборка: .NET 10 SDK, `dotnet publish -c Release -o out`.
-Настройки: `%APPDATA%\DeskColor\settings.json`.
+## Установка
+
+1. Откройте страницу **Releases** справа и скачайте `DeskColor.exe`.
+2. Положите его в любую постоянную папку (например, `C:\Программы\DeskColor`) и запустите двойным щелчком.
+   Ничего дополнительно ставить не нужно.
+3. Если Windows покажет «Windows защитила ваш компьютер»: нажмите «Подробнее» → «Выполнить в любом случае»
+   (у программы нет платной цифровой подписи).
+
+Что нужно: Windows 10 или 11, 64-битная. Яркость, контрастность и гамма работают с любой видеокартой;
+цифровая интенсивность и оттенок — только с видеокартой NVIDIA.
+
+Настройки хранятся в `%APPDATA%\DeskColor\settings.json`. Удаление: выключите автозапуск в программе,
+удалите exe и папку `%APPDATA%\DeskColor`.
+
+## Сборка из исходников
+
+Нужен [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+```
+dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out
+```
+
+Получится `out\DeskColor.exe`, которому не нужен установленный .NET.
+Без `--self-contained true` exe будет маленьким, но потребует [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
