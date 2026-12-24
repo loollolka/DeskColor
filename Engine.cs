@@ -63,10 +63,10 @@ public sealed class Hotkey
             Keys.Add => "Num +", Keys.Subtract => "Num −", Keys.Multiply => "Num *", Keys.Divide => "Num /", Keys.Decimal => "Num .",
             Keys.Oemplus => "=", Keys.OemMinus => "-", Keys.Oemtilde => "`", Keys.OemOpenBrackets => "[", Keys.Oem6 => "]",
             Keys.Oem1 => ";", Keys.Oem7 => "'", Keys.Oemcomma => ",", Keys.OemPeriod => ".", Keys.OemQuestion => "/", Keys.Oem5 => "\\",
-            Keys.Prior => "PgUp", Keys.Next => "PgDn", Keys.Return => "Enter", Keys.Space => "Пробел",
+            Keys.Prior => "PgUp", Keys.Next => "PgDn", Keys.Return => "Enter", Keys.Space => Loc.T("Пробел", "Space"),
             Keys.Insert => "Ins", Keys.Delete => "Del", Keys.Scroll => "ScrollLock", Keys.Capital => "CapsLock",
             Keys.Left => "←", Keys.Right => "→", Keys.Up => "↑", Keys.Down => "↓",
-            Keys.XButton1 => "Мышь 4", Keys.XButton2 => "Мышь 5",
+            Keys.XButton1 => Loc.T("Мышь 4", "Mouse 4"), Keys.XButton2 => Loc.T("Мышь 5", "Mouse 5"),
             _ => k.ToString()
         };
         return s + n;
@@ -76,7 +76,7 @@ public sealed class Hotkey
 public sealed class Profile
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Name { get; set; } = "Профиль";
+    public string Name { get; set; } = Loc.T("Профиль", "Profile");
     public Dictionary<string, DisplayColor> Colors { get; set; } = new();
     public Hotkey? Hotkey { get; set; }
     public bool Toggle { get; set; } = true;
@@ -85,6 +85,7 @@ public sealed class Profile
 
 public sealed class AppSettings
 {
+    public string Language { get; set; } = "en";  // "en" or "ru"
     public Dictionary<string, DisplayColor> Current { get; set; } = new();
     public Dictionary<string, DisplayColor>? BeforeProfile { get; set; }
     public string? ActiveProfileId { get; set; }
@@ -103,26 +104,33 @@ public sealed class AppSettings
 
 public sealed class Engine
 {
-    public static readonly (string id, string label)[] Actions =
-    {
-        ("reset", "Сбросить цвета (стандарт)"),
-        ("next", "Следующий профиль"), ("prev", "Предыдущий профиль"),
-        ("gamma+", "Гамма +"), ("gamma-", "Гамма −"),
-        ("bright+", "Яркость +"), ("bright-", "Яркость −"),
-        ("contrast+", "Контрастность +"), ("contrast-", "Контрастность −"),
-        ("vib+", "Цифровая интенсивность +"), ("vib-", "Цифровая интенсивность −"),
-        ("show", "Показать / скрыть окно"),
-    };
+    /// <summary>Hotkey actions. Built on every read, so the labels follow the language.</summary>
+    public static (string id, string label)[] Actions =>
+    [
+        ("reset", Loc.T("Сбросить цвета (стандарт)", "Reset colors")),
+        ("next", Loc.T("Следующий профиль", "Next profile")), ("prev", Loc.T("Предыдущий профиль", "Previous profile")),
+        ("gamma+", Loc.T("Гамма +", "Gamma +")), ("gamma-", Loc.T("Гамма −", "Gamma −")),
+        ("bright+", Loc.T("Яркость +", "Brightness +")), ("bright-", Loc.T("Яркость −", "Brightness −")),
+        ("contrast+", Loc.T("Контрастность +", "Contrast +")), ("contrast-", Loc.T("Контрастность −", "Contrast −")),
+        ("vib+", Loc.T("Цифровая интенсивность +", "Digital vibrance +")), ("vib-", Loc.T("Цифровая интенсивность −", "Digital vibrance −")),
+        ("show", Loc.T("Показать / скрыть окно", "Show / hide the window")),
+    ];
 
-    static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeskColor");
-    static readonly string FilePath = Path.Combine(Dir, "settings.json");
+    public static string DefaultDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeskColor");
+    readonly string? _dir;
+    string FilePath => Path.Combine(_dir!, "settings.json");
+    /// <summary>Made-up data for --shots: nothing is read from or written to the disk, the registry or the hardware.</summary>
+    public bool Demo => _dir == null;
+    /// <param name="dir">Folder of settings.json; null = demo.</param>
+    public Engine(string? dir) => _dir = dir;
+
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     public AppSettings S = new();
     public bool FirstRun;
     public List<DisplayInfo> Displays = new();
     readonly Dictionary<string, ushort[]> _owned = new();   // displays whose ramp we changed
-    public string RampError = "";
+    readonly Dictionary<string, int> _misses = new();       // checks in a row that found another ramp on the display
 
     public event Action? Changed;                         // state changed outside the UI
     public event Action<string, string>? Osd;             // title, subtitle
@@ -137,19 +145,21 @@ public sealed class Engine
             else FirstRun = true;
         }
         catch { S = new(); }
+        Loc.Set(S.Language);
     }
 
     public void Save()
     {
-        try { Directory.CreateDirectory(Dir); File.WriteAllText(FilePath, JsonSerializer.Serialize(S, Json)); } catch { }
+        if (Demo) return;
+        try { Directory.CreateDirectory(_dir!); File.WriteAllText(FilePath, JsonSerializer.Serialize(S, Json)); } catch { }
     }
 
     // ---------- displays & applying ----------
     public void RefreshDisplays()
     {
         Displays = Native.EnumerateDisplays();
-        if (FirstRun)
-            foreach (var d in Displays) // keep what the driver already has
+        foreach (var d in Displays) // a display we have not seen yet: keep what the driver already has
+            if (!S.Current.ContainsKey(d.Key))
             {
                 var c = Get(d.Key);
                 var v = NvApi.GetVibrance(d.Nv);
@@ -167,53 +177,65 @@ public sealed class Engine
     /// <summary>Writes one display's state to hardware. Ramp is left alone while neutral unless we changed it before.</summary>
     public bool Apply(DisplayInfo d, bool forceRamp = false)
     {
+        if (Demo) return true;
         var c = Get(d.Key);
         bool ok = true;
         if (forceRamp || !c.RampNeutral() || _owned.ContainsKey(d.Key))
         {
             var ramp = c.BuildRamp();
-            if (Native.SetRamp(d.Gdi, ramp))
-            {
-                if (c.RampNeutral()) _owned.Remove(d.Key); else _owned[d.Key] = ramp;
-                RampError = "";
-            }
-            else
-            {
-                ok = false;
-                RampError = "Windows не принял такую гамму/яркость (слишком сильное значение или включён HDR). " +
-                            "Снимите ограничение во вкладке «Настройки».";
-            }
+            ok = Native.SetRamp(d.Gdi, ramp);
+            if (ok && c.RampNeutral()) _owned.Remove(d.Key); else _owned[d.Key] = ramp;
+            if (ok) _misses.Remove(d.Key); else _misses[d.Key] = Refused;
         }
-        if (d.Nv != IntPtr.Zero)
-        {
-            var v = NvApi.GetVibrance(d.Nv);
-            if (v != null)
-            {
-                int lvl = Math.Clamp(NvApi.PercentToLevel(c.Vibrance, v), v.Min, v.Max);
-                if (v.Cur != lvl) NvApi.SetVibranceLevel(d.Nv, lvl, v);
-            }
-            var h = NvApi.GetHue(d.Nv);
-            if (h != null && h != c.Hue) NvApi.SetHue(d.Nv, c.Hue);
-        }
+        ApplyNvidia(d, c);
         return ok;
     }
 
+    /// <summary>Digital vibrance and hue. Does nothing for a display that no NVIDIA card drives.</summary>
+    static void ApplyNvidia(DisplayInfo d, DisplayColor c)
+    {
+        if (d.Nv == IntPtr.Zero) return;
+        var v = NvApi.GetVibrance(d.Nv);
+        if (v != null)
+        {
+            int lvl = Math.Clamp(NvApi.PercentToLevel(c.Vibrance, v), v.Min, v.Max);
+            if (v.Cur != lvl) NvApi.SetVibranceLevel(d.Nv, lvl, v);
+        }
+        var h = NvApi.GetHue(d.Nv);
+        if (h != null && h != c.Hue) NvApi.SetHue(d.Nv, c.Hue);
+    }
+
+    /// <summary>
+    /// True when our gamma does not stay on this display. Windows refuses some values without an error: the call
+    /// "succeeds" and the screen does not change, so the ramp is read back by <see cref="Watch"/>.
+    /// </summary>
+    public bool RampRefused(string key) => _misses.GetValueOrDefault(key) >= Refused;
+    const int Refused = 2;
+
     public void ApplyAll(bool forceRamp = false) { foreach (var d in Displays) Apply(d, forceRamp); }
 
-    /// <summary>Re-applies if Windows, a game or sleep reset the colors.</summary>
+    /// <summary>Re-applies if Windows, a game or sleep reset the colors. Writes only what differs: setting a ramp can take up to 200 ms.</summary>
     public void Watch()
     {
+        bool news = false;
         foreach (var d in Displays)
         {
-            if (_owned.TryGetValue(d.Key, out var want))
+            if (_owned.TryGetValue(d.Key, out var want) && Native.GetRamp(d.Gdi) is { } cur)
             {
-                var cur = Native.GetRamp(d.Gdi);
-                if (cur != null)
-                    for (int i = 0; i < 768; i++)
-                        if (Math.Abs(cur[i] - want[i]) > 600) { Native.SetRamp(d.Gdi, want); break; }
+                bool was = RampRefused(d.Key);
+                if (SameRamp(cur, want)) _misses.Remove(d.Key);
+                else { _misses[d.Key] = _misses.GetValueOrDefault(d.Key) + 1; Native.SetRamp(d.Gdi, want); }
+                news |= was != RampRefused(d.Key);
             }
-            if (d.Nv != IntPtr.Zero) Apply(d, false);
+            ApplyNvidia(d, Get(d.Key));
         }
+        if (news) Changed?.Invoke();
+    }
+
+    static bool SameRamp(ushort[] a, ushort[] b)
+    {
+        for (int i = 0; i < 768; i++) if (Math.Abs(a[i] - b[i]) > 600) return false;
+        return true;
     }
 
     // ---------- profiles ----------
@@ -237,13 +259,13 @@ public sealed class Engine
             S.ActiveProfileId = null;
             SetState(S.BeforeProfile ?? new());
             S.BeforeProfile = null;
-            ShowOsd(p.Name, "выключен");
+            ShowOsd(p.Name, Loc.T("профиль выключен", "profile off"));
             return;
         }
         if (S.ActiveProfileId == null) S.BeforeProfile = Snapshot();
         S.ActiveProfileId = p.Id;
         SetState(p.Colors);
-        ShowOsd(p.Name, "профиль включён");
+        ShowOsd(p.Name, Loc.T("профиль включён", "profile on"));
     }
 
     public void Reset()
@@ -253,12 +275,12 @@ public sealed class Engine
         ApplyAll(forceRamp: true);
         Save();
         Changed?.Invoke();
-        ShowOsd("Стандартные цвета", "всё сброшено");
+        ShowOsd(Loc.T("Стандартные цвета", "Default colors"), Loc.T("всё сброшено", "everything is reset"));
     }
 
     void Cycle(int dir)
     {
-        if (S.Profiles.Count == 0) { ShowOsd("Нет профилей", "создайте их в программе"); return; }
+        if (S.Profiles.Count == 0) { ShowOsd(Loc.T("Нет профилей", "No profiles"), Loc.T("создайте их в программе", "create them in the program")); return; }
         int i = S.Profiles.FindIndex(p => p.Id == S.ActiveProfileId);
         i = i < 0 ? (dir > 0 ? 0 : S.Profiles.Count - 1) : (i + dir + S.Profiles.Count) % S.Profiles.Count;
         ApplyProfile(S.Profiles[i], false);
@@ -285,22 +307,27 @@ public sealed class Engine
         {
             case "gamma":
                 c.All.Gamma = Math.Round(Math.Clamp(c.All.Gamma + sign * S.GammaStep, 0.3, 2.8), 2);
-                title = "Гамма"; val = c.All.Gamma.ToString("0.00"); break;
+                title = Loc.T("Гамма", "Gamma"); val = c.All.Gamma.ToString("0.00"); break;
             case "bright":
                 c.All.Brightness = Math.Clamp(c.All.Brightness + sign * S.PercentStep, 0, 100);
-                title = "Яркость"; val = c.All.Brightness + "%"; break;
+                title = Loc.T("Яркость", "Brightness"); val = c.All.Brightness + "%"; break;
             case "contrast":
                 c.All.Contrast = Math.Clamp(c.All.Contrast + sign * S.PercentStep, 0, 100);
-                title = "Контрастность"; val = c.All.Contrast + "%"; break;
+                title = Loc.T("Контрастность", "Contrast"); val = c.All.Contrast + "%"; break;
             case "vib":
+                if (d.Nv == IntPtr.Zero)
+                {
+                    ShowOsd(Loc.T("Цифровая интенсивность", "Digital vibrance"), Loc.T("только для мониторов на видеокарте NVIDIA", "only for displays on an NVIDIA card"));
+                    return;
+                }
                 c.Vibrance = Math.Clamp(c.Vibrance + sign * S.VibranceStep, 0, 100);
-                title = "Цифровая интенсивность"; val = c.Vibrance + "%"; break;
+                title = Loc.T("Цифровая интенсивность", "Digital vibrance"); val = c.Vibrance + "%"; break;
             default: return;
         }
         bool ok = Apply(d);
         Save();
         Changed?.Invoke();
-        ShowOsd(title + " " + val, ok ? d.Name : "Windows не принял значение");
+        ShowOsd(title + " " + val, ok ? d.Title : Loc.T("Windows не принял значение", "Windows did not accept the value"));
     }
 
     public void ShowOsd(string a, string b) { if (S.ShowOsd) Osd?.Invoke(a, b); }
@@ -309,7 +336,7 @@ public sealed class Engine
     string? _autoId;
     public void OnForeground(string exe)
     {
-        if (exe.Length == 0 || exe.Equals("DeskColor", StringComparison.OrdinalIgnoreCase)) return;
+        if (exe.Length == 0) return; // unknown, or our own window
         var p = S.Profiles.FirstOrDefault(p => p.Apps.Any(a =>
             string.Equals(Path.GetFileNameWithoutExtension(a.Trim()), exe, StringComparison.OrdinalIgnoreCase)));
         if (p != null)
@@ -325,22 +352,24 @@ public sealed class Engine
             S.ActiveProfileId = null;
             SetState(S.BeforeProfile ?? new());
             S.BeforeProfile = null;
-            ShowOsd(name, "игра свёрнута — цвета возвращены");
+            ShowOsd(name, Loc.T("игра свёрнута — цвета возвращены", "left the game: colors are back"));
         }
     }
 
     // ---------- autostart / gamma range ----------
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    public static void SetAutostart(bool on)
+    public void SetAutostart(bool on)
     {
+        if (Demo) return;
         using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, true);
         if (k == null) return;
         if (on) k.SetValue("DeskColor", $"\"{Environment.ProcessPath}\" --tray");
         else k.DeleteValue("DeskColor", false);
     }
 
-    public static bool GammaRangeUnlocked()
+    public bool GammaRangeUnlocked()
     {
+        if (Demo) return false;
         using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM");
         return k?.GetValue("GdiIcmGammaRange") is int v && v >= 256;
     }

@@ -1,13 +1,17 @@
 using System.Runtime.InteropServices;
 
+// Windows and driver libraries are loaded from System32 only, never from the folder with the program.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace DeskColor;
 
 public sealed class DisplayInfo
 {
     public string Gdi = "", Name = "", Key = "", Adapter = "";
     public bool Primary;
-    public IntPtr Nv;
-    public override string ToString() => $"{Name}{(Primary ? " (основной)" : "")} — {Gdi.Replace(@"\\.\", "")}";
+    public IntPtr Nv; // zero: no NVIDIA card drives this display
+    /// <summary>The monitor's own name, or a plain word when it reports none.</summary>
+    public string Title => string.IsNullOrWhiteSpace(Name) ? Loc.T("Монитор", "Display") : Name.Trim();
 }
 
 public static class Native
@@ -103,10 +107,10 @@ public static class Native
             var d = new DisplayInfo { Gdi = dd.DeviceName, Adapter = dd.DeviceString, Primary = (dd.StateFlags & 4) != 0 };
             if (names.TryGetValue(d.Gdi, out var n))
             {
-                d.Name = string.IsNullOrWhiteSpace(n.name) ? "Монитор" : n.name;
+                d.Name = n.name;
                 d.Key = string.IsNullOrWhiteSpace(n.path) ? d.Gdi : n.path;
             }
-            else { d.Name = "Монитор"; d.Key = d.Gdi; }
+            else d.Key = d.Gdi;
             d.Nv = NvApi.HandleFor(d.Gdi);
             list.Add(d);
         }
@@ -131,12 +135,13 @@ public static class Native
         return (mi.dev, Rectangle.FromLTRB(mi.mon.L, mi.mon.T, mi.mon.R, mi.mon.B));
     }
 
+    /// <summary>Process name of a window; empty for our own windows, whatever the exe file is called.</summary>
     public static string ProcessNameOf(IntPtr hwnd)
     {
         try
         {
             GetWindowThreadProcessId(hwnd, out var pid);
-            if (pid == 0) return "";
+            if (pid == 0 || pid == Environment.ProcessId) return "";
             using var p = System.Diagnostics.Process.GetProcessById((int)pid);
             return p.ProcessName;
         }
@@ -167,6 +172,8 @@ public sealed class MsgWindow : NativeWindow
     }
 }
 
+public enum NvState { Unknown, Ok, NoDriver, NoAnswer, NoFunctions, Error }
+
 /// <summary>NVIDIA driver API: digital vibrance and hue (same calls as the old control panel).</summary>
 public static class NvApi
 {
@@ -186,10 +193,21 @@ public static class NvApi
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int GetHueFn(IntPtr h, uint o, ref HueInfo i);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int SetHueFn(IntPtr h, uint o, int a);
 
-    static bool _tried;
     static HandleFn? _handle; static GetDvcFn? _getDvc; static SetDvcFn? _setDvc;
     static GetDvcExFn? _getDvcEx; static SetDvcExFn? _setDvcEx; static GetHueFn? _getHue; static SetHueFn? _setHue;
-    public static string Status = "не проверено";
+    static string _error = "";
+    public static NvState State { get; private set; }
+    public static string Status => State switch
+    {
+        NvState.Ok => Loc.T("работает", "works"),
+        NvState.NoDriver => Loc.T("драйвер не найден", "driver not found"),
+        NvState.NoAnswer => Loc.T("драйвер не ответил", "the driver did not answer"),
+        NvState.NoFunctions => Loc.T("в драйвере нет нужных функций", "the driver lacks the needed functions"),
+        NvState.Error => Loc.T("ошибка: ", "error: ") + _error,
+        _ => Loc.T("не проверено", "not checked"),
+    };
+    /// <summary>For --shots: sets the state without asking the driver.</summary>
+    public static void Pretend(NvState s) => State = s;
 
     static T? Fn<T>(uint id) where T : Delegate
     {
@@ -201,21 +219,20 @@ public static class NvApi
     {
         get
         {
-            if (_tried) return _handle != null;
-            _tried = true;
+            if (State != NvState.Unknown) return State == NvState.Ok;
             try
             {
                 var init = Fn<InitFn>(0x0150E828);
-                if (init == null || init() != 0) { Status = "драйвер NVIDIA не ответил"; return false; }
+                if (init == null || init() != 0) { State = NvState.NoAnswer; return false; }
                 _handle = Fn<HandleFn>(0x35C29134);
                 _getDvc = Fn<GetDvcFn>(0x4085DE45); _setDvc = Fn<SetDvcFn>(0x172409B4);
                 _getDvcEx = Fn<GetDvcExFn>(0x0E45002D); _setDvcEx = Fn<SetDvcExFn>(0x4A82C2B1);
                 _getHue = Fn<GetHueFn>(0x95B64341); _setHue = Fn<SetHueFn>(0xF5A0F22C);
-                Status = _handle != null ? "работает" : "нет нужных функций";
+                State = _handle != null ? NvState.Ok : NvState.NoFunctions;
             }
-            catch (DllNotFoundException) { Status = "нет драйвера NVIDIA"; }
-            catch (Exception e) { Status = "ошибка: " + e.Message; }
-            return _handle != null;
+            catch (DllNotFoundException) { State = NvState.NoDriver; }
+            catch (Exception e) { State = NvState.Error; _error = e.Message; }
+            return State == NvState.Ok;
         }
     }
 

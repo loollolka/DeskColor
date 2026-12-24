@@ -27,7 +27,7 @@ sealed class MainForm : Form
     readonly ListBox _profiles = new() { BorderStyle = BorderStyle.None, BackColor = T.ListBg, ForeColor = T.Text, DrawMode = DrawMode.OwnerDrawFixed, IntegralHeight = false, Font = T.Body };
     readonly NField _pName = new(), _pApps = new(true);
     readonly HotkeyBox _pKey = new();
-    readonly NCheck _pToggle = new() { Text = "Повторное нажатие — вернуть цвета, как были" };
+    readonly NCheck _pToggle = new() { Text = Loc.T("Повторное нажатие — вернуть цвета, как были", "Press again to bring the previous colors back") };
     Label _pKeyWarn = null!;
     NPanel _pEdit = null!;
 
@@ -59,7 +59,16 @@ sealed class MainForm : Form
         ReloadDisplays();
         ReloadProfiles();
         UpdateKeyWarnings();
+
+        // Global hotkeys are off while a hotkey field waits for keys. They must work again as soon as the window
+        // loses focus or hides, otherwise a fresh hotkey does nothing until the field is left.
+        Deactivate += (_, _) => { if (ActiveControl is HotkeyBox) _app.RegisterHotkeys(); };
+        Activated += (_, _) => { if (ActiveControl is HotkeyBox) _app.SuspendHotkeys(); };
     }
+
+    protected override bool ShowWithoutActivation => E.Demo;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public int OpenTab { get => _tabs.SelectedIndex; set => _tabs.SelectedIndex = value; }
 
     void ShowPage(int i) { for (int k = 0; k < _pages.Count; k++) _pages[k].Visible = k == i; }
 
@@ -95,14 +104,14 @@ sealed class MainForm : Form
         var min = new NTitleButton { Location = new Point(1000 - 92, 0) };
         min.Click += (_, _) => WindowState = FormWindowState.Minimized;
         Controls.Add(close); Controls.Add(min);
-        var title = T.Lbl(this, "DeskColor", T.Semi, T.Text2, 44, 10);
+        var title = T.Lbl(this, "DeskColor  ·  " + Loc.T("для видеокарт NVIDIA", "for NVIDIA graphics cards"), T.Semi, T.Text2, 44, 10);
         title.MouseDown += Drag;
 
-        T.Lbl(this, "Цвет рабочего стола", T.H1, T.Text, 22, 54);
+        T.Lbl(this, Loc.T("Цвет рабочего стола", "Desktop color"), T.H1, T.Text, 22, 54);
         _statusDot.Location = new Point(22, 96); Controls.Add(_statusDot);
         _status = T.Lbl(this, "", T.Small, T.Text2, 44, 95);
 
-        _tabs.SetItems(new[] { "Цвет", "Профили", "Клавиши", "Настройки" }, 0);
+        _tabs.SetItems(new[] { Loc.T("Цвет", "Color"), Loc.T("Профили", "Profiles"), Loc.T("Клавиши", "Hotkeys"), Loc.T("Настройки", "Settings") }, 0);
         _tabs.Location = new Point(1000 - 24 - _tabs.Width, 62);
         Controls.Add(_tabs);
     }
@@ -172,11 +181,21 @@ sealed class MainForm : Form
 
     void UpdateStatus()
     {
-        var prof = E.S.Profiles.FirstOrDefault(p => p.Id == E.S.ActiveProfileId)?.Name ?? "нет";
-        bool nv = NvApi.Available;
+        var prof = E.S.Profiles.FirstOrDefault(p => p.Id == E.S.ActiveProfileId)?.Name ?? Loc.T("нет", "none");
+        bool nv = NvApi.Available && E.Displays.Any(d => d.Nv != IntPtr.Zero);
+        string card = nv || !NvApi.Available ? NvApi.Status : Loc.T("к этой карте не подключён ни один монитор", "no display is connected to this card");
         _statusDot.Color = nv ? T.Ok : T.Warn; _statusDot.Invalidate();
-        _status.Text = $"NVIDIA: {NvApi.Status}  ·  мониторов: {E.Displays.Count}  ·  профиль: {prof}";
+        _status.Text = $"NVIDIA: {card}  ·  {Loc.T("мониторов", "displays")}: {E.Displays.Count}  ·  {Loc.T("профиль", "profile")}: {prof}";
     }
+
+    /// <summary>What the NVIDIA part can do for this display.</summary>
+    static string NvNote(DisplayInfo d) =>
+        d.Nv != IntPtr.Zero ? Loc.T("Интенсивность 50% — как у драйвера по умолчанию, 0% — чёрно-белое изображение.",
+                                    "Vibrance 50% is the driver default, 0% is a black and white picture.")
+        : NvApi.Available ? Loc.T($"Этот монитор подключён не к видеокарте NVIDIA ({d.Adapter}): интенсивность и оттенок для него не работают.",
+                                  $"This display is not connected to the NVIDIA card ({d.Adapter}): vibrance and hue do not work for it.")
+        : Loc.T($"DeskColor сделан для видеокарт NVIDIA ({NvApi.Status}). Интенсивность и оттенок здесь не работают, остальное меняет сама Windows.",
+                $"DeskColor is made for NVIDIA graphics cards ({NvApi.Status}). Vibrance and hue do not work here, the rest goes through Windows.");
 
     static Control Page() => new Panel { BackColor = Color.Transparent };
     static NPanel Box(Control page, int x, int y, int w, int h) { var p = new NPanel { Location = new Point(x, y), Size = new Size(w, h) }; page.Controls.Add(p); return p; }
@@ -191,44 +210,44 @@ sealed class MainForm : Form
     {
         var page = Page();
         var pd = Box(page, 24, 0, 952, 98);
-        T.Lbl(pd, "Дисплей", T.Mono, T.Text2, 18, 14);
+        T.Lbl(pd, Loc.T("Дисплей", "Display"), T.Mono, T.Text2, 18, 14);
         _display.Location = new Point(18, 40); pd.Controls.Add(_display);
         _display.SelectedIndexChanged += (_, _) => { if (!_loading && Cur() is { } d) { E.S.SelectedDisplay = d.Key; ReloadValues(); } };
 
         var pc = Box(page, 24, 110, 560, 300);
-        T.Lbl(pc, "Яркость, контрастность, гамма", T.H2, T.Text, 18, 14);
-        _channel.SetItems(new[] { "Все каналы", "Красный", "Зелёный", "Синий" }, 0);
+        T.Lbl(pc, Loc.T("Яркость, контрастность, гамма", "Brightness, contrast, gamma"), T.H2, T.Text, 18, 14);
+        _channel.SetItems(new[] { Loc.T("Все каналы", "All channels"), Loc.T("Красный", "Red"), Loc.T("Зелёный", "Green"), Loc.T("Синий", "Blue") }, 0);
         _channel.Location = new Point(18, 52); pc.Controls.Add(_channel);
         _channel.SelectedIndexChanged += (_, _) => ReloadValues();
         int y = 112;
-        Row(pc, "Яркость", _bright, _vBright, ref y, 360);
-        Row(pc, "Контрастность", _contrast, _vContrast, ref y, 360);
-        Row(pc, "Гамма", _gamma, _vGamma, ref y, 360);
-        T.Lbl(pc, "Двойной щелчок по ползунку — стандартное значение", T.Mono, T.Text3, 18, 262);
+        Row(pc, Loc.T("Яркость", "Brightness"), _bright, _vBright, ref y, 360);
+        Row(pc, Loc.T("Контрастность", "Contrast"), _contrast, _vContrast, ref y, 360);
+        Row(pc, Loc.T("Гамма", "Gamma"), _gamma, _vGamma, ref y, 360);
+        T.Lbl(pc, Loc.T("Двойной щелчок по ползунку — стандартное значение", "Double-click a slider for the default value"), T.Mono, T.Text3, 18, 262);
 
         var pn = Box(page, 596, 110, 380, 300);
-        T.Lbl(pn, "NVIDIA", T.H2, T.Text, 18, 14);
-        T.Lbl(pn, "Для всех каналов сразу", T.Small, T.Text2, 18, 42);
+        T.Lbl(pn, Loc.T("Только NVIDIA", "NVIDIA only"), T.H2, T.Text, 18, 14);
+        T.Lbl(pn, Loc.T("Для всех каналов сразу", "For all channels at once"), T.Small, T.Text2, 18, 42);
         y = 112;
-        T.Lbl(pn, "Цифровая интенсивность", T.Body, T.Text2, 18, y - 26);
+        T.Lbl(pn, Loc.T("Цифровая интенсивность", "Digital vibrance"), T.Body, T.Text2, 18, y - 26);
         _vib.Location = new Point(10, y - 2); _vib.Size = new Size(280, 28); pn.Controls.Add(_vib);
         _vVib.Location = new Point(300, y - 2); pn.Controls.Add(_vVib);
         _vib.ValueChanged += (_, _) => OnSlider();
         y += 76;
-        T.Lbl(pn, "Оттенок", T.Body, T.Text2, 18, y - 26);
+        T.Lbl(pn, Loc.T("Оттенок", "Hue"), T.Body, T.Text2, 18, y - 26);
         _hue.Location = new Point(10, y - 2); _hue.Size = new Size(280, 28); pn.Controls.Add(_hue);
         _vHue.Location = new Point(300, y - 2); pn.Controls.Add(_vHue);
         _hue.ValueChanged += (_, _) => OnSlider();
-        _nvNote = T.Lbl(pn, "", T.Small, T.Text2, 18, 236, 344, 50);
+        _nvNote = T.Lbl(pn, "", T.Small, T.Text2, 18, 234, 346, 58);
 
-        Btn(page, "Восстановить этот дисплей", 24, 424, 250, (_, _) =>
+        Btn(page, Loc.T("Восстановить этот дисплей", "Reset this display"), 24, 424, 250, (_, _) =>
         {
             if (Cur() is not { } d) return;
             E.S.Current[d.Key] = new DisplayColor(); E.S.ActiveProfileId = null;
             E.Apply(d, true); E.Save(); ReloadValues(); UpdateStatus();
         });
-        Btn(page, "Сбросить все дисплеи", 286, 424, 220, (_, _) => E.Reset());
-        _rampWarn = T.Lbl(page, "", T.Small, T.Warn, 524, 424, 452, 50);
+        Btn(page, Loc.T("Сбросить все дисплеи", "Reset all displays"), 286, 424, 220, (_, _) => E.Reset());
+        _rampWarn = T.Lbl(page, "", T.Small, T.Warn, 524, 420, 452, 58);
         return page;
     }
 
@@ -249,7 +268,7 @@ sealed class MainForm : Form
         _loading = true;
         var sel = E.Displays.FindIndex(d => d.Key == E.S.SelectedDisplay);
         if (sel < 0) sel = Math.Max(0, E.Displays.FindIndex(d => d.Primary));
-        _display.SetItems(E.Displays.Select((d, i) => $"{i + 1}.  {d.Name.Trim()}{(d.Primary ? "  · основной" : "")}"), sel);
+        _display.SetItems(E.Displays.Select((d, i) => $"{i + 1}.  {d.Title}{(d.Primary ? Loc.T("  · основной", "  · main") : "")}"), sel);
         _loading = false;
         ReloadValues();
     }
@@ -270,12 +289,15 @@ sealed class MainForm : Form
         _hue.Value = c.Hue;
         bool nv = d.Nv != IntPtr.Zero;
         _vib.Enabled = _hue.Enabled = nv;
-        _nvNote.Text = nv ? "Интенсивность 50% — как у драйвера по умолчанию, 0% — чёрно-белое изображение."
-                          : "Недоступно: этот монитор не на видеокарте NVIDIA (" + NvApi.Status + ").";
+        _nvNote.Text = NvNote(d); _nvNote.ForeColor = nv ? T.Text2 : T.Warn;
         _loading = false;
         UpdateValues();
-        _rampWarn.Text = E.RampError;
+        ShowRampWarning(d);
     }
+
+    void ShowRampWarning(DisplayInfo d) => _rampWarn.Text = !E.RampRefused(d.Key) ? "" : Loc.T(
+        "Эти цвета не держатся: значение слишком сильное для Windows, включён HDR или свои цвета ставит другая программа. Ограничение Windows снимается во вкладке «Настройки».",
+        "These colors do not stay: the value is too strong for Windows, HDR is on, or another program sets its own colors. The Windows limit can be removed on the Settings tab.");
 
     void UpdateValues()
     {
@@ -295,7 +317,7 @@ sealed class MainForm : Form
         ch.Brightness = _bright.Value; ch.Contrast = _contrast.Value; ch.Gamma = _gamma.Value / 100.0;
         c.Vibrance = _vib.Value; c.Hue = _hue.Value;
         E.Apply(d);
-        _rampWarn.Text = E.RampError;
+        ShowRampWarning(d);
         _save.Stop(); _save.Start();
     }
 
@@ -306,50 +328,51 @@ sealed class MainForm : Form
     {
         var page = Page();
         var pl = Box(page, 24, 0, 320, 490);
-        T.Lbl(pl, "Профили", T.H2, T.Text, 18, 14);
-        T.Lbl(pl, "Двойной щелчок — применить", T.Small, T.Text2, 18, 42);
+        T.Lbl(pl, Loc.T("Профили", "Profiles"), T.H2, T.Text, 18, 14);
+        T.Lbl(pl, Loc.T("Двойной щелчок — применить", "Double-click to apply"), T.Small, T.Text2, 18, 42);
         _profiles.Location = new Point(12, 76); _profiles.Size = new Size(296, 330); _profiles.ItemHeight = 40;
         _profiles.DrawItem += DrawProfile;
         _profiles.SelectedIndexChanged += (_, _) => { LoadProfileEditor(); _profiles.Invalidate(); };
         _profiles.DoubleClick += (_, _) => { if (CurProfile() is { } pr) E.ApplyProfile(pr, false); };
         pl.Controls.Add(_profiles);
-        Btn(pl, "Новый", 12, 422, 140, (_, _) =>
+        Btn(pl, Loc.T("Новый", "New"), 12, 422, 140, (_, _) =>
         {
-            var pr = new Profile { Name = "Профиль " + (E.S.Profiles.Count + 1) };
+            var pr = new Profile { Name = Loc.T("Профиль ", "Profile ") + (E.S.Profiles.Count + 1) };
             E.SaveToProfile(pr);
             E.S.Profiles.Add(pr);
             AfterProfilesChanged(); _profiles.SelectedIndex = _profiles.Items.Count - 1;
         });
-        Btn(pl, "Удалить", 164, 422, 144, (_, _) =>
+        Btn(pl, Loc.T("Удалить", "Delete"), 164, 422, 144, (_, _) =>
         {
             if (CurProfile() is not { } pr) return;
-            if (MessageBox.Show($"Удалить профиль «{pr.Name}»?", "DeskColor", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            if (MessageBox.Show(Loc.T($"Удалить профиль «{pr.Name}»?", $"Delete the profile \"{pr.Name}\"?"), "DeskColor", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             E.S.Profiles.Remove(pr); if (E.S.ActiveProfileId == pr.Id) E.S.ActiveProfileId = null;
             AfterProfilesChanged();
         });
 
         var ed = _pEdit = Box(page, 356, 0, 620, 490);
-        T.Lbl(ed, "Настройки профиля", T.H2, T.Text, 18, 14);
-        T.Lbl(ed, "«Новый» берёт текущие цвета со вкладки «Цвет»", T.Small, T.Text2, 18, 42);
-        T.Lbl(ed, "Название", T.Body, T.Text2, 18, 92);
+        T.Lbl(ed, Loc.T("Настройки профиля", "Profile settings"), T.H2, T.Text, 18, 14);
+        T.Lbl(ed, Loc.T("«Новый» берёт текущие цвета со вкладки «Цвет»", "\"New\" takes the current colors from the Color tab"), T.Small, T.Text2, 18, 42);
+        T.Lbl(ed, Loc.T("Название", "Name"), T.Body, T.Text2, 18, 92);
         _pName.Location = new Point(200, 82); _pName.Size = new Size(400, 40); ed.Controls.Add(_pName);
         _pName.Box.TextChanged += (_, _) => { if (!_loading && CurProfile() is { } pr) { pr.Name = _pName.Box.Text; _profiles.Invalidate(); _app.BuildTrayMenu(); E.Save(); UpdateStatus(); } };
-        T.Lbl(ed, "Горячая клавиша", T.Body, T.Text2, 18, 144);
+        T.Lbl(ed, Loc.T("Горячая клавиша", "Hotkey"), T.Body, T.Text2, 18, 144);
         _pKey.Location = new Point(200, 136); _pKey.Size = new Size(240, 36); ed.Controls.Add(_pKey);
         _pKeyWarn = T.Lbl(ed, "", T.Small, T.Warn, 452, 144);
         HookBox(_pKey, () => { if (CurProfile() is { } pr) pr.Hotkey = _pKey.Value; });
         _pToggle.Location = new Point(200, 184); _pToggle.Size = new Size(400, 28); ed.Controls.Add(_pToggle);
         _pToggle.CheckedChanged += (_, _) => { if (!_loading && CurProfile() is { } pr) { pr.Toggle = _pToggle.Checked; E.Save(); } };
-        T.Lbl(ed, "Включать сам в программах", T.Body, T.Text2, 18, 236, 170, 44);
+        T.Lbl(ed, Loc.T("Включать сам в программах", "Turn on by itself in these programs"), T.Body, T.Text2, 18, 236, 170, 44);
         _pApps.Location = new Point(200, 230); _pApps.Size = new Size(400, 76); ed.Controls.Add(_pApps);
         _pApps.Box.Leave += (_, _) => SaveApps();
-        T.Lbl(ed, "Имена .exe через запятую: cs2.exe, dota2.exe. Пока игра в фокусе — профиль\nвключён, свернули — цвета возвращаются.", T.Small, T.Text2, 200, 314, 410, 44);
-        Btn(ed, "Применить профиль", 200, 422, 190, (_, _) => { if (CurProfile() is { } pr) E.ApplyProfile(pr, false); }, primary: true);
-        Btn(ed, "Записать текущие цвета", 402, 422, 198, (_, _) =>
+        T.Lbl(ed, Loc.T("Имена .exe через запятую: cs2.exe, dota2.exe. Пока игра в фокусе — профиль\nвключён, свернули — цвета возвращаются.",
+              "Names of .exe files, separated by commas: cs2.exe, dota2.exe. The profile is on\nwhile the game is in front; leave the game and the colors come back."), T.Small, T.Text2, 200, 314, 410, 44);
+        Btn(ed, Loc.T("Применить профиль", "Apply profile"), 200, 422, 190, (_, _) => { if (CurProfile() is { } pr) E.ApplyProfile(pr, false); }, primary: true);
+        Btn(ed, Loc.T("Записать текущие цвета", "Save current colors"), 402, 422, 198, (_, _) =>
         {
             if (CurProfile() is not { } pr) return;
             E.SaveToProfile(pr); E.Save();
-            E.ShowOsd(pr.Name, "текущие цвета сохранены");
+            E.ShowOsd(pr.Name, Loc.T("текущие цвета сохранены", "current colors saved"));
         });
         return page;
     }
@@ -415,8 +438,9 @@ sealed class MainForm : Form
     {
         var page = Page();
         var pk = Box(page, 24, 0, 620, 532);
-        T.Lbl(pk, "Горячие клавиши", T.H2, T.Text, 18, 14);
-        T.Lbl(pk, "Щёлкните поле и нажмите сочетание. Backspace / Del / Esc — убрать.\n«+ / −» меняют монитор, на котором сейчас игра или активное окно.", T.Small, T.Text2, 18, 42, 590, 40);
+        T.Lbl(pk, Loc.T("Горячие клавиши", "Hotkeys"), T.H2, T.Text, 18, 14);
+        T.Lbl(pk, Loc.T("Щёлкните поле и нажмите сочетание. Backspace / Del / Esc — убрать.\n«+ / −» меняют монитор, на котором сейчас игра или активное окно.",
+              "Click a field and press a combination. Backspace / Del / Esc clears it.\n\"+ / −\" change the display with the game or the active window."), T.Small, T.Text2, 18, 42, 590, 40);
         int y = 92;
         foreach (var (id, label) in Engine.Actions)
         {
@@ -429,7 +453,7 @@ sealed class MainForm : Form
         }
 
         var ps = Box(page, 656, 0, 320, 300);
-        T.Lbl(ps, "Шаг «+ / −»", T.H2, T.Text, 18, 14);
+        T.Lbl(ps, Loc.T("Шаг «+ / −»", "Step of \"+ / −\""), T.H2, T.Text, 18, 14);
         int sy = 70;
         void Step(string name, int min, int max, int val, Func<int, string> fmt, Action<int> set)
         {
@@ -441,15 +465,15 @@ sealed class MainForm : Form
             ps.Controls.Add(s); ps.Controls.Add(v);
             sy += 72;
         }
-        Step("Гамма", 1, 50, (int)Math.Round(E.S.GammaStep * 100), v => (v / 100.0).ToString("0.00"), v => E.S.GammaStep = v / 100.0);
-        Step("Яркость и контрастность", 1, 25, E.S.PercentStep, v => v + "%", v => E.S.PercentStep = v);
-        Step("Цифровая интенсивность", 1, 25, E.S.VibranceStep, v => v + "%", v => E.S.VibranceStep = v);
+        Step(Loc.T("Гамма", "Gamma"), 1, 50, (int)Math.Round(E.S.GammaStep * 100), v => (v / 100.0).ToString("0.00"), v => E.S.GammaStep = v / 100.0);
+        Step(Loc.T("Яркость и контрастность", "Brightness and contrast"), 1, 25, E.S.PercentStep, v => v + "%", v => E.S.PercentStep = v);
+        Step(Loc.T("Цифровая интенсивность", "Digital vibrance"), 1, 25, E.S.VibranceStep, v => v + "%", v => E.S.VibranceStep = v);
         return page;
     }
 
     void UpdateKeyWarnings()
     {
-        const string busy = "занято другой программой";
+        string busy = Loc.T("уже занято", "already in use"); // by another program or by another action here
         foreach (var (id, w) in _actWarn) w.Text = _app.FailedKeys.Contains("act:" + id) ? busy : "";
         _pKeyWarn.Text = CurProfile() is { } pr && _app.FailedKeys.Contains("prof:" + pr.Id) ? busy : "";
     }
@@ -459,7 +483,12 @@ sealed class MainForm : Form
     {
         var page = Page();
         var pb = Box(page, 24, 0, 952, 250);
-        T.Lbl(pb, "Поведение", T.H2, T.Text, 18, 14);
+        T.Lbl(pb, Loc.T("Поведение", "Behavior"), T.H2, T.Text, 18, 14);
+        var lang = new NSegments(); pb.Controls.Add(lang);
+        lang.SetItems(new[] { "English", "Русский" }, Loc.En ? 0 : 1);
+        lang.Location = new Point(952 - 18 - lang.Width, 14);
+        lang.SelectedIndexChanged += (_, _) => _app.SetLanguage(lang.SelectedIndex == 1 ? "ru" : "en");
+        T.Lbl(pb, Loc.T("Язык / Language", "Language"), T.Body, T.Text2, lang.Left - 130, 24);
         int y = 58;
         void Chk(string t, bool v, Action<bool> set)
         {
@@ -467,35 +496,45 @@ sealed class MainForm : Form
             c.CheckedChanged += (_, _) => { set(c.Checked); E.Save(); };
             pb.Controls.Add(c); y += 36;
         }
-        Chk("Запускать вместе с Windows (свёрнутой в трей)", E.S.StartWithWindows, v => { E.S.StartWithWindows = v; Engine.SetAutostart(v); });
-        Chk("Крестик сворачивает в трей (выход — через значок в трее)", E.S.CloseToTray, v => E.S.CloseToTray = v);
-        Chk("Показывать надпись на экране при переключении", E.S.ShowOsd, v => E.S.ShowOsd = v);
-        Chk("Следить и возвращать цвета, если их сбросила игра или Windows", E.S.KeepApplied, v => E.S.KeepApplied = v);
-        Chk("При выходе из программы сбрасывать цвета на стандартные", E.S.ResetOnExit, v => E.S.ResetOnExit = v);
+        Chk(Loc.T("Запускать вместе с Windows (свёрнутой в трей)", "Start with Windows (hidden in the tray)"), E.S.StartWithWindows, v => { E.S.StartWithWindows = v; E.SetAutostart(v); });
+        Chk(Loc.T("Крестик сворачивает в трей (выход — через значок в трее)", "The close button hides the window in the tray (to quit, right-click the tray icon)"), E.S.CloseToTray, v => E.S.CloseToTray = v);
+        Chk(Loc.T("Показывать надпись на экране при переключении", "Show a notice on the screen when the colors change"), E.S.ShowOsd, v => E.S.ShowOsd = v);
+        Chk(Loc.T("Следить и возвращать цвета, если их сбросила игра или Windows", "Watch the colors and bring them back if a game or Windows resets them"), E.S.KeepApplied, v => E.S.KeepApplied = v);
+        Chk(Loc.T("При выходе из программы сбрасывать цвета на стандартные", "Reset the colors to default when the program exits"), E.S.ResetOnExit, v => E.S.ResetOnExit = v);
 
         var pg = Box(page, 24, 262, 952, 130);
-        T.Lbl(pg, "Диапазон гаммы Windows", T.H2, T.Text, 18, 14);
-        bool unlocked = Engine.GammaRangeUnlocked();
+        T.Lbl(pg, Loc.T("Диапазон гаммы Windows", "Windows gamma range"), T.H2, T.Text, 18, 14);
+        bool unlocked = E.GammaRangeUnlocked();
         var dot = new NDot { Color = unlocked ? T.Ok : T.Warn, Location = new Point(16, 50) }; pg.Controls.Add(dot);
-        T.Lbl(pg, unlocked ? "Расширенный диапазон включён" : "Стандартный: очень сильные значения гаммы и яркости Windows может не принять",
-              T.Small, T.Text2, 40, 49);
-        Btn(pg, "Снять ограничение (нужны права администратора)", 520, 40, 410, (_, _) =>
+        T.Lbl(pg, unlocked ? Loc.T("Расширенный диапазон включён", "The extended range is on")
+                       : Loc.T("Стандартный: очень сильные значения гаммы и яркости Windows может не принять", "Standard: Windows may refuse very strong gamma and brightness values"),
+              T.Small, T.Text2, 40, 49, 470, 44);
+        Btn(pg, Loc.T("Снять ограничение (нужны права администратора)", "Remove the limit (needs administrator rights)"), 520, 40, 410, (_, _) =>
         {
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo("reg.exe",
+                var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "reg.exe"),
                     @"add ""HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM"" /v GdiIcmGammaRange /t REG_DWORD /d 256 /f")
                 { UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden };
                 System.Diagnostics.Process.Start(psi)?.WaitForExit();
-                MessageBox.Show(Engine.GammaRangeUnlocked() ? "Готово. Перезагрузите компьютер, чтобы это заработало." : "Не получилось записать настройку.", "DeskColor");
+                MessageBox.Show(E.GammaRangeUnlocked() ? Loc.T("Готово. Перезагрузите компьютер, чтобы это заработало.", "Done. Restart the computer for this to take effect.")
+                                                       : Loc.T("Не получилось записать настройку.", "The setting could not be written."), "DeskColor");
             }
-            catch { MessageBox.Show("Отменено.", "DeskColor"); }
+            catch { MessageBox.Show(Loc.T("Отменено.", "Cancelled."), "DeskColor"); }
         });
 
-        T.Lbl(page, "Мониторы: " + string.Join(";  ", E.Displays.Select(d => $"{d.Name.Trim()} — {d.Adapter}")), T.Mono, T.Text3, 28, 410);
-        T.Lbl(page, "В режиме HDR гамма не меняется (ограничение Windows). Надпись на экране не видна в «эксклюзивном» полноэкранном режиме игр.\n" +
-                    "«Ночной свет» Windows и другие программы цвета могут спорить с этой.", T.Small, T.Text2, 28, 434, 940, 44);
-        Btn(page, "Выйти из программы", 756, 484, 220, (_, _) => _app.ExitApp());
+        T.Lbl(page, $"DeskColor {typeof(MainForm).Assembly.GetName().Version?.ToString(3)}  ·  " +
+                    string.Join(";  ", E.Displays.Select(d => $"{d.Title}: {d.Adapter}")), T.Mono, T.Text3, 28, 408, 940, 18).AutoEllipsis = true;
+        T.Lbl(page, Loc.T(
+            "Программа сделана для видеокарт NVIDIA: интенсивность и оттенок меняет драйвер NVIDIA, и только на мониторах, подключённых к такой карте. " +
+            "Яркость, контрастность и гамму меняет Windows.\n" +
+            "В режиме HDR Windows может не применять яркость, контрастность и гамму. Надпись на экране не видна в «эксклюзивном» полноэкранном режиме игр. " +
+            "«Ночной свет» Windows и другие программы цвета могут спорить с этой.",
+            "Made for NVIDIA graphics cards: vibrance and hue go through the NVIDIA driver and work only on displays connected to such a card. " +
+            "Brightness, contrast and gamma go through Windows.\n" +
+            "With HDR on, Windows may not apply brightness, contrast and gamma. The on-screen notice is not visible over games in exclusive full screen. " +
+            "Windows Night light and other color programs can conflict with this one."), T.Small, T.Text2, 28, 432, 700, 108);
+        Btn(page, Loc.T("Выйти из программы", "Exit the program"), 756, 484, 220, (_, _) => _app.ExitApp());
         return page;
     }
 }

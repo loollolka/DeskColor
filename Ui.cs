@@ -3,7 +3,7 @@ using System.Drawing.Text;
 
 namespace DeskColor;
 
-/// <summary>Style tokens: «Неон будущего», dark theme, grey («серебро») scheme.</summary>
+/// <summary>Style tokens: dark neon theme, silver scheme.</summary>
 static class T
 {
     static Color H(string h) => ColorTranslator.FromHtml("#" + h);
@@ -355,18 +355,20 @@ sealed class HotkeyBox : NControl
         if (Focused) { using var eb = T.Edge(r); using var pen = new Pen(eb); g.DrawPath(pen, p); }
         else { using var pen = new Pen(T.Track); g.DrawPath(pen, p); }
         var txt = _v?.ToString();
-        var show = Focused ? (string.IsNullOrEmpty(txt) ? "нажмите сочетание…" : txt) : (string.IsNullOrEmpty(txt) ? "не задано" : txt);
+        var show = Focused ? (string.IsNullOrEmpty(txt) ? Loc.T("нажмите сочетание…", "press a combination…") : txt) : (string.IsNullOrEmpty(txt) ? Loc.T("не задано", "not set") : txt);
         TextRenderer.DrawText(g, show, string.IsNullOrEmpty(txt) ? T.Small : T.Semi,
             new Rectangle((int)(12 * Sc), 0, Width, Height), string.IsNullOrEmpty(txt) ? T.Text3 : T.Text, TextFormatFlags.VerticalCenter);
     }
     protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
     protected override void OnEnter(EventArgs e) { Invalidate(); base.OnEnter(e); }
     protected override void OnLeave(EventArgs e) { Invalidate(); base.OnLeave(e); }
-    protected override bool IsInputKey(Keys k) => true;
+    // Tab moves on: a global hotkey on a plain Tab would break the key everywhere.
+    static bool IsTab(Keys k) => (k & Keys.KeyCode) == Keys.Tab && (k & (Keys.Control | Keys.Alt)) == 0;
+    protected override bool IsInputKey(Keys k) => !IsTab(k);
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (msg.Msg is not (0x100 or 0x104)) return base.ProcessCmdKey(ref msg, keyData);
+        if (msg.Msg is not (0x100 or 0x104) || IsTab(keyData)) return base.ProcessCmdKey(ref msg, keyData);
         var key = keyData & Keys.KeyCode;
         if (key is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin) return true;
         if (keyData is Keys.Back or Keys.Delete or Keys.Escape) { Value = null; ValueChanged?.Invoke(); return true; }

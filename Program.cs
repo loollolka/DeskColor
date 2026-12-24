@@ -10,7 +10,7 @@ static class Program
         var showEvt = new EventWaitHandle(false, EventResetMode.AutoReset, "DeskColor.Show");
         if (!first) { showEvt.Set(); return; }
         ApplicationConfiguration.Initialize();
-        Application.Run(new AppContext(args.Contains("--tray"), showEvt));
+        Application.Run(new AppContext(new Engine(Engine.DefaultDir), args.Contains("--tray"), showEvt));
     }
 
     /// <summary>Non-visual check: reads everything and writes the same values back.</summary>
@@ -38,7 +38,7 @@ static class Program
             var c = new DisplayColor(); c.All.Gamma = 1.5; c.All.Brightness = 60;
             var ramp = c.BuildRamp();
             sb.AppendLine($"math gamma1.5 bright60: [0]={ramp[0]} [64]={ramp[64]} [128]={ramp[128]} [255]={ramp[255]}; neutral[128]={new DisplayColor().BuildRamp()[128]}");
-            sb.AppendLine("gamma range unlocked: " + Engine.GammaRangeUnlocked());
+            sb.AppendLine("gamma range unlocked: " + new Engine(Engine.DefaultDir).GammaRangeUnlocked());
         }
         catch (Exception e) { sb.AppendLine("EXC " + e); }
         File.WriteAllText(outFile, sb.ToString());
@@ -48,19 +48,23 @@ static class Program
 /// <summary>Owns the engine, tray icon, hotkeys, watchers. The window is created on demand.</summary>
 sealed class AppContext : ApplicationContext
 {
-    public readonly Engine E = new();
+    public readonly Engine E;
     readonly MsgWindow _msg = new();
     readonly NotifyIcon _tray = new();
     readonly OsdForm _osd = new();
     readonly Dictionary<int, Action> _hk = new();
     public readonly HashSet<string> FailedKeys = new();
     MainForm? _form;
-    readonly Native.WinEventProc _fgProc;
+    readonly Native.WinEventProc? _fgProc;
     readonly System.Windows.Forms.Timer _watch = new() { Interval = 2000 };
     readonly SynchronizationContext _ui;
 
-    public AppContext(bool tray, EventWaitHandle showEvt)
+    /// <summary>For --shots: only the data behind a window, without tray icon, hotkeys and watchers.</summary>
+    public AppContext(Engine demo) { E = demo; _ui = new WindowsFormsSynchronizationContext(); }
+
+    public AppContext(Engine engine, bool tray, EventWaitHandle showEvt)
     {
+        E = engine;
         _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         E.Load();
         E.RefreshDisplays();
@@ -75,7 +79,7 @@ sealed class AppContext : ApplicationContext
         _msg.DisplayChanged += () =>
         {
             var t = new System.Windows.Forms.Timer { Interval = 1500 };
-            t.Tick += (_, _) => { t.Dispose(); E.RefreshDisplays(); E.ApplyAll(true); _form?.ReloadDisplays(); };
+            t.Tick += (_, _) => { t.Dispose(); E.RefreshDisplays(); E.ApplyAll(); _form?.ReloadDisplays(); };
             t.Start();
         };
 
@@ -86,8 +90,7 @@ sealed class AppContext : ApplicationContext
         Native.SetWinEventHook(3, 3, IntPtr.Zero, _fgProc, 0, 0, 0); // EVENT_SYSTEM_FOREGROUND, out of context
         E.OnForeground(Native.ProcessNameOf(Native.GetForegroundWindow()));
 
-        _tray.Icon = new Icon(Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application, SystemInformation.SmallIconSize);
-        _tray.Text = "DeskColor — цвет рабочего стола";
+        _tray.Icon = AppIcon();
         _tray.Visible = true;
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
         BuildTrayMenu();
@@ -107,19 +110,36 @@ sealed class AppContext : ApplicationContext
         _form.Activate();
     }
 
+    /// <summary>Switches the language at once: builds the tray menu and the open window again.</summary>
+    public void SetLanguage(string lang)
+    {
+        E.S.Language = lang; Loc.Set(lang); E.Save();
+        _ui.Post(_ => // later: the click that got us here has to finish before its window goes away
+        {
+            BuildTrayMenu();
+            if (_form is not { IsDisposed: false } old) return;
+            _form = new MainForm(this) { StartPosition = FormStartPosition.Manual, Location = old.Location, OpenTab = old.OpenTab };
+            _form.Show();
+            old.Dispose();
+            RegisterHotkeys();
+        }, null);
+    }
+
     public void BuildTrayMenu()
     {
+        if (E.Demo) return;
+        _tray.Text = Loc.T("DeskColor — цвет рабочего стола", "DeskColor: desktop color");
         var m = new ContextMenuStrip();
-        m.Items.Add("Открыть", null, (_, _) => ShowWindow());
+        m.Items.Add(Loc.T("Открыть", "Open"), null, (_, _) => ShowWindow());
         m.Items.Add(new ToolStripSeparator());
         foreach (var p in E.S.Profiles)
         {
             var it = new ToolStripMenuItem(p.Name, null, (_, _) => E.ApplyProfile(p, false)) { Checked = p.Id == E.S.ActiveProfileId };
             m.Items.Add(it);
         }
-        m.Items.Add("Сбросить цвета", null, (_, _) => E.Reset());
+        m.Items.Add(Loc.T("Сбросить цвета", "Reset colors"), null, (_, _) => E.Reset());
         m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Выход", null, (_, _) => ExitApp());
+        m.Items.Add(Loc.T("Выход", "Exit"), null, (_, _) => ExitApp());
         var old = _tray.ContextMenuStrip;
         _tray.ContextMenuStrip = m;
         old?.Dispose();
@@ -133,6 +153,7 @@ sealed class AppContext : ApplicationContext
 
     public void RegisterHotkeys()
     {
+        if (E.Demo) return;
         SuspendHotkeys();
         FailedKeys.Clear();
         int id = 1;
@@ -158,6 +179,12 @@ sealed class AppContext : ApplicationContext
         _tray.Dispose();
         _form?.Dispose();
         ExitThread();
+    }
+
+    static Icon AppIcon()
+    {
+        try { return new Icon(Icon.ExtractAssociatedIcon(Environment.ProcessPath!)!, SystemInformation.SmallIconSize); }
+        catch { return MakeIcon(); } // e.g. started from a network folder
     }
 
     static Icon MakeIcon()
