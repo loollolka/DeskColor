@@ -6,6 +6,12 @@ static class Program
     static void Main(string[] args)
     {
         if (args.Contains("--selftest")) { SelfTest(args.Last()); return; }
+        int shots = Array.IndexOf(args, "--shots");
+        if (shots >= 0)
+        {
+            if (shots + 1 < args.Length) Demo.Render(args[shots + 1], args.Contains("--lang=ru") ? "ru" : "en");
+            return;
+        }
         using var mutex = new Mutex(true, "DeskColor.Single", out bool first);
         var showEvt = new EventWaitHandle(false, EventResetMode.AutoReset, "DeskColor.Show");
         if (!first) { showEvt.Set(); return; }

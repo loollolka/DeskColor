@@ -15,6 +15,20 @@
     <PublishSingleFile>true</PublishSingleFile>
     <NoWarn>WFO1000</NoWarn>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>1.1.0</Version>
+    <Product>DeskColor</Product>
+    <Description>Desktop color settings for NVIDIA graphics cards</Description>
+  </PropertyGroup>
+
+  <!-- dotnet publish -c Release: one DeskColor.exe that uses the installed .NET 10 Desktop Runtime, see build.cmd. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+    <!-- Keep the builder's folder paths out of the .exe and make builds reproducible. -->
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=\src\DeskColor</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>
 

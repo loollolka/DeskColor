@@ -62,8 +62,10 @@ sealed class MainForm : Form
 
         // Global hotkeys are off while a hotkey field waits for keys. They must work again as soon as the window
         // loses focus or hides, otherwise a fresh hotkey does nothing until the field is left.
-        Deactivate += (_, _) => { if (ActiveControl is HotkeyBox) _app.RegisterHotkeys(); };
-        Activated += (_, _) => { if (ActiveControl is HotkeyBox) _app.SuspendHotkeys(); };
+        void Waiting(bool on) { if (ActiveControl is HotkeyBox) { if (on) _app.SuspendHotkeys(); else _app.RegisterHotkeys(); } }
+        Activated += (_, _) => Waiting(true);
+        Deactivate += (_, _) => Waiting(false);
+        VisibleChanged += (_, _) => Waiting(Visible);
     }
 
     protected override bool ShowWithoutActivation => E.Demo;
@@ -365,8 +367,8 @@ sealed class MainForm : Form
         T.Lbl(ed, Loc.T("Включать сам в программах", "Turn on by itself in these programs"), T.Body, T.Text2, 18, 236, 170, 44);
         _pApps.Location = new Point(200, 230); _pApps.Size = new Size(400, 76); ed.Controls.Add(_pApps);
         _pApps.Box.Leave += (_, _) => SaveApps();
-        T.Lbl(ed, Loc.T("Имена .exe через запятую: cs2.exe, dota2.exe. Пока игра в фокусе — профиль\nвключён, свернули — цвета возвращаются.",
-              "Names of .exe files, separated by commas: cs2.exe, dota2.exe. The profile is on\nwhile the game is in front; leave the game and the colors come back."), T.Small, T.Text2, 200, 314, 410, 44);
+        T.Lbl(ed, Loc.T("Имена .exe через запятую: cs2.exe, dota2.exe. Пока игра в фокусе — профиль включён, свернули — цвета возвращаются.",
+              "Names of .exe files, separated by commas: cs2.exe, dota2.exe. The profile is on while the game is in front; leave the game and the colors come back."), T.Small, T.Text2, 200, 314, 400, 76);
         Btn(ed, Loc.T("Применить профиль", "Apply profile"), 200, 422, 190, (_, _) => { if (CurProfile() is { } pr) E.ApplyProfile(pr, false); }, primary: true);
         Btn(ed, Loc.T("Записать текущие цвета", "Save current colors"), 402, 422, 198, (_, _) =>
         {
@@ -488,7 +490,7 @@ sealed class MainForm : Form
         lang.SetItems(new[] { "English", "Русский" }, Loc.En ? 0 : 1);
         lang.Location = new Point(952 - 18 - lang.Width, 14);
         lang.SelectedIndexChanged += (_, _) => _app.SetLanguage(lang.SelectedIndex == 1 ? "ru" : "en");
-        T.Lbl(pb, Loc.T("Язык / Language", "Language"), T.Body, T.Text2, lang.Left - 130, 24);
+        T.Lbl(pb, Loc.T("Язык / Language", "Language"), T.Body, T.Text2, lang.Left - 176, 23, 160, 22).TextAlign = ContentAlignment.MiddleRight;
         int y = 58;
         void Chk(string t, bool v, Action<bool> set)
         {
