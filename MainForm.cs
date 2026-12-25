@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace DeskColor;
 
-sealed class MainForm : Form
+sealed class MainForm : Form, IScaled
 {
     readonly AppContext _app;
     Engine E => _app.E;
@@ -15,7 +15,7 @@ sealed class MainForm : Form
     readonly NSegments _tabs = new();
     readonly NDot _statusDot = new();
     Label _status = null!;
-    readonly List<Control> _pages = new();
+    readonly List<NPage> _pages = new();
 
     // colour
     readonly NSegments _display = new(), _channel = new();
@@ -39,11 +39,10 @@ sealed class MainForm : Form
     public MainForm(AppContext app)
     {
         _app = app;
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleMode = AutoScaleMode.None; // see "size and scaling"
         Text = "DeskColor";
         FormBorderStyle = FormBorderStyle.None;
-        ClientSize = new Size(1000, 680);
+        ClientSize = new Size(W, H);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = T.WinBot; ForeColor = T.Text; Font = T.Body;
         DoubleBuffered = true;
@@ -51,7 +50,8 @@ sealed class MainForm : Form
 
         BuildChrome();
         _pages.Add(ColorPage()); _pages.Add(ProfilesPage()); _pages.Add(KeysPage()); _pages.Add(SettingsPage());
-        foreach (var p in _pages) { p.Location = new Point(0, 132); p.Size = new Size(1000, 548); Controls.Add(p); }
+        foreach (var p in _pages) Controls.Add(p);
+        Remember(this, null);
         _tabs.SelectedIndexChanged += (_, _) => ShowPage(_tabs.SelectedIndex);
         ShowPage(0);
 
@@ -63,7 +63,7 @@ sealed class MainForm : Form
         // Global hotkeys are off while a hotkey field waits for keys. They must work again as soon as the window
         // loses focus or hides, otherwise a fresh hotkey does nothing until the field is left.
         void Waiting(bool on) { if (ActiveControl is HotkeyBox) { if (on) _app.SuspendHotkeys(); else _app.RegisterHotkeys(); } }
-        Activated += (_, _) => Waiting(true);
+        Activated += (_, _) => { FitDisplay(); Waiting(true); };
         Deactivate += (_, _) => Waiting(false);
         VisibleChanged += (_, _) => Waiting(Visible);
     }
@@ -73,6 +73,121 @@ sealed class MainForm : Form
     public int OpenTab { get => _tabs.SelectedIndex; set => _tabs.SelectedIndex = value; }
 
     void ShowPage(int i) { for (int k = 0; k < _pages.Count; k++) _pages[k].Visible = k == i; }
+
+    // ================= size and scaling =================
+    // Every number in this file is a pixel at 100 % Windows scaling. The constructor builds the window with them as they are,
+    // Remember() notes where everything is, and Arrange() multiplies it for the display the window is on. WinForms' own scaling
+    // is off: it does not know about list rows, painted text and strips that are as wide as their text.
+    const int W = 1000, H = 680, HeaderHeight = 132, RowHeight = 40, Spare = 8; // Spare: free space under the lowest control of a tab
+    public float Sc { get; private set; } = 1;
+    int Px(float v) => (int)MathF.Round(v * Sc);
+
+    readonly List<(Control c, Rectangle at, Font? font)> _plan = new();
+    readonly List<Action> _rightAligned = new(); // things that end at a right edge and are as wide as their text
+    bool _arranged;
+    Size? _dragged; // its size when the mouse took the window
+
+    void Remember(Control parent, NPage? page)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            var font = c is Panel ? null : c.Font;
+            if (c is not NPage) _plan.Add((c, c.Bounds, font));
+            if (font != null)
+            {
+                // A control gets its window handle when its tab is first shown. If this display is not scaled like the main one,
+                // WinForms enlarges the font at that moment, on top of ours.
+                c.HandleCreated += (_, _) => SetFont(c, font);
+                c.Enter += (_, _) => page?.Reveal(c);
+                // Windows' own lists and edit boxes keep the wheel for themselves, even with nothing to scroll in them.
+                if (c is ListBox or TextBox) c.MouseWheel += (_, e) => { if (ShowsAll(c)) page?.Wheel(e); };
+            }
+            Remember(c, c as NPage ?? page);
+        }
+    }
+
+    static bool ShowsAll(Control c) => c is ListBox l ? l.Items.Count * l.ItemHeight <= l.Height
+        : c is not TextBox t || (t.GetLineFromCharIndex(t.TextLength) + 1) * t.Font.Height <= t.Height;
+
+    void SetFont(Control c, Font font) => c.Font = T.At(font, Sc, pixels: c is TextBox or NValue);
+
+    void Arrange(float scale)
+    {
+        Sc = scale; _arranged = true;
+        _bg?.Dispose(); _bg = null;
+        foreach (var (c, at, font) in _plan)
+        {
+            if (font != null) SetFont(c, font);
+            var r = Rectangle.FromLTRB(Px(at.Left), Px(at.Top), Px(at.Right), Px(at.Bottom));
+            if (c is TextBox) continue; // NField places its box itself
+            if (c is Label { AutoSize: true }) c.Location = r.Location;
+            else c.Bounds = r;
+            if (c is NSegments s) s.Fit();
+            if (c is ListBox list) list.ItemHeight = Px(RowHeight);
+        }
+        foreach (var place in _rightAligned) place();
+        foreach (var page in _pages) page.Placed(Px(_plan.Where(p => p.c.Parent == page).Max(p => p.at.Bottom) + Spare));
+    }
+
+    /// <summary>
+    /// Gives the window the scaling and the size for the display it is on. It never gets larger than the free part of the screen:
+    /// when it is too wide everything is drawn a little smaller, when it is too high the tabs scroll.
+    /// </summary>
+    /// <param name="at">Where the window is or goes to.</param>
+    /// <param name="center">Puts it in the middle of the display instead.</param>
+    /// <param name="whole">Nothing of it may stick out of the screen.</param>
+    void Place(Rectangle at, bool center = false, bool whole = false)
+    {
+        if (WindowState != FormWindowState.Normal) return; // minimized: Activated comes here again
+        var free = Desk.Free(at);
+        // The lower limits are for the moment when Windows switches displays and names one without any size.
+        float scale = Math.Clamp(free.Width / (float)W, .5f, DeviceDpi / 96f);
+        if (scale != Sc || !_arranged) Arrange(scale);
+        var size = new Size(Px(W), Math.Clamp(free.Height, Px(240), Px(H)));
+        var p = at.Location;
+        if (center) p = new Point(free.X + (free.Width - size.Width) / 2, free.Y + (free.Height - size.Height) / 2);
+        else if (_dragged == null) // under the mouse it must not jump
+        {
+            // A window with a new size has to be all visible. One that was only moved may stick out where the user put it,
+            // but the title bar stays within reach, also after its display was switched off.
+            var bar = new Rectangle(p.X, p.Y, size.Width, Px(40));
+            bar.Intersect(Desk.Free(bar));
+            if (whole || size != Size || bar.Width < Px(120) || bar.Height < Px(20))
+                p = new Point(Math.Clamp(p.X, free.Left, Math.Max(free.Left, free.Right - size.Width)), Math.Clamp(p.Y, free.Top, Math.Max(free.Top, free.Bottom - size.Height)));
+        }
+        Bounds = new Rectangle(p, size);
+        foreach (var page in _pages) page.SetBounds(0, Px(HeaderHeight), size.Width, size.Height - Px(HeaderHeight));
+    }
+
+    /// <summary>Checks scaling and size again, after displays, their resolution or the taskbar may have changed.</summary>
+    public void FitDisplay() { if (IsHandleCreated) Place(Bounds); }
+
+    // Windows raises these two around dragging as well.
+    protected override void OnResizeBegin(EventArgs e) { _dragged = Size; base.OnResizeBegin(e); }
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        bool other = _dragged != Size; // dropped on a display with other scaling
+        _dragged = null;
+        Place(Bounds, whole: other);
+        base.OnResizeEnd(e);
+    }
+
+    // Moved to a display with other scaling, or the scaling was changed in Windows.
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        e.Cancel = true; // WinForms leaves the sizes alone
+        base.OnDpiChanged(e);
+        _arranged = false; // but it has given every control another font already
+        Place(e.SuggestedRectangle);
+    }
+    // Windows asks for the new size first, to keep the title bar under the mouse.
+    protected override bool OnGetDpiScaledSize(int oldDpi, int newDpi, ref Size size)
+    {
+        size = new Size(W * newDpi / 96, H * newDpi / 96);
+        return true;
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e) { _pages[OpenTab].Wheel(e); base.OnMouseWheel(e); }
 
     // ================= window chrome =================
     protected override CreateParams CreateParams
@@ -97,6 +212,8 @@ sealed class MainForm : Form
         int round = 2, dark = 1;
         DwmSetWindowAttribute(Handle, 33, ref round, 4); // rounded corners (Win 11)
         DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+        Place(Bounds, center: StartPosition == FormStartPosition.CenterScreen);
+        StartPosition = FormStartPosition.Manual;
     }
 
     void BuildChrome()
@@ -114,7 +231,8 @@ sealed class MainForm : Form
         _status = T.Lbl(this, "", T.Small, T.Text2, 44, 95);
 
         _tabs.SetItems(new[] { Loc.T("Цвет", "Color"), Loc.T("Профили", "Profiles"), Loc.T("Клавиши", "Hotkeys"), Loc.T("Настройки", "Settings") }, 0);
-        _tabs.Location = new Point(1000 - 24 - _tabs.Width, 62);
+        _tabs.Top = 62;
+        _rightAligned.Add(() => _tabs.Left = Px(1000 - 24) - _tabs.Width);
         Controls.Add(_tabs);
     }
 
@@ -123,14 +241,14 @@ sealed class MainForm : Form
         if (e.Button != MouseButtons.Left) return;
         ReleaseCapture(); SendMessage(Handle, 0xA1, 2, IntPtr.Zero);
     }
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Y < LogicalToDeviceUnits(40)) Drag(this, e); base.OnMouseDown(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Y < Px(40)) Drag(this, e); base.OnMouseDown(e); }
 
     protected override void OnResize(EventArgs e) { _bg?.Dispose(); _bg = null; Invalidate(); base.OnResize(e); }
 
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         if (_bg == null || _bg.Size != ClientSize) { _bg?.Dispose(); _bg = PaintBg(ClientSize); }
-        e.Graphics.DrawImage(_bg, 0, 0);
+        e.Graphics.DrawImage(_bg, 0, 0, _bg.Width, _bg.Height); // with the size: without it GDI+ converts between the dpi of picture and screen
     }
 
     Bitmap PaintBg(Size sz)
@@ -153,22 +271,21 @@ sealed class MainForm : Form
             for (int y = step / 2; y < sz.Height; y += step)
                 for (int x = step / 2; x < sz.Width; x += step) g.FillRectangle(dot, x, y, 1.2f * Sc, 1.2f * Sc);
         // title bar hair line fading to the edges
-        float ly = 40 * Sc;
-        using (var lb = new LinearGradientBrush(new RectangleF(16 * Sc, ly, sz.Width - 32 * Sc, 1), Color.Transparent, Color.Transparent, 0f))
+        float ly = 40 * Sc, line = T.Line(Sc);
+        using (var lb = new LinearGradientBrush(new RectangleF(16 * Sc, ly, sz.Width - 32 * Sc, line), Color.Transparent, Color.Transparent, 0f))
         {
             lb.InterpolationColors = new ColorBlend { Colors = new[] { Color.Transparent, T.Hair, T.Hair, Color.Transparent }, Positions = new[] { 0f, .2f, .8f, 1f } };
-            g.FillRectangle(lb, 16 * Sc, ly, sz.Width - 32 * Sc, 1);
+            g.FillRectangle(lb, 16 * Sc, ly, sz.Width - 32 * Sc, line);
         }
         // app icon: three colour discs
         Color[] cs = { Color.FromArgb(230, 255, 90, 90), Color.FromArgb(230, 80, 230, 120), Color.FromArgb(230, 80, 150, 255) };
         float ix = 18 * Sc, iy = 12 * Sc, d = 10 * Sc;
         for (int i = 0; i < 3; i++) using (var b = new SolidBrush(cs[i])) g.FillEllipse(b, ix + new[] { 0, 6, 3 }[i] * Sc, iy + new[] { 0, 0, 5 }[i] * Sc, d, d);
         // window edge
-        using (var eb = T.Edge(new RectangleF(0, 0, sz.Width, sz.Height))) using (var pen = new Pen(eb, 1f))
-        using (var path = T.Round(new RectangleF(.5f, .5f, sz.Width - 1, sz.Height - 1), 8 * Sc)) g.DrawPath(pen, path);
+        using (var eb = T.Edge(new RectangleF(0, 0, sz.Width, sz.Height))) using (var pen = new Pen(eb, line))
+        using (var path = T.Round(T.Rim(r, Sc), 8 * Sc)) g.DrawPath(pen, path);
         return bmp;
     }
-    float Sc => DeviceDpi / 96f;
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
@@ -199,7 +316,6 @@ sealed class MainForm : Form
         : Loc.T($"DeskColor сделан для видеокарт NVIDIA ({NvApi.Status}). Интенсивность и оттенок здесь не работают, остальное меняет сама Windows.",
                 $"DeskColor is made for NVIDIA graphics cards ({NvApi.Status}). Vibrance and hue do not work here, the rest goes through Windows.");
 
-    static Control Page() => new Panel { BackColor = Color.Transparent };
     static NPanel Box(Control page, int x, int y, int w, int h) { var p = new NPanel { Location = new Point(x, y), Size = new Size(w, h) }; page.Controls.Add(p); return p; }
     static NButton Btn(Control parent, string text, int x, int y, int w, EventHandler h, bool primary = false)
     {
@@ -208,9 +324,9 @@ sealed class MainForm : Form
     }
 
     // ================= colour =================
-    Control ColorPage()
+    NPage ColorPage()
     {
-        var page = Page();
+        var page = new NPage();
         var pd = Box(page, 24, 0, 952, 98);
         T.Lbl(pd, Loc.T("Дисплей", "Display"), T.Mono, T.Text2, 18, 14);
         _display.Location = new Point(18, 40); pd.Controls.Add(_display);
@@ -326,13 +442,13 @@ sealed class MainForm : Form
     // ================= profiles =================
     Profile? CurProfile() => _profiles.SelectedIndex >= 0 && _profiles.SelectedIndex < E.S.Profiles.Count ? E.S.Profiles[_profiles.SelectedIndex] : null;
 
-    Control ProfilesPage()
+    NPage ProfilesPage()
     {
-        var page = Page();
+        var page = new NPage();
         var pl = Box(page, 24, 0, 320, 490);
         T.Lbl(pl, Loc.T("Профили", "Profiles"), T.H2, T.Text, 18, 14);
         T.Lbl(pl, Loc.T("Двойной щелчок — применить", "Double-click to apply"), T.Small, T.Text2, 18, 42);
-        _profiles.Location = new Point(12, 76); _profiles.Size = new Size(296, 330); _profiles.ItemHeight = 40;
+        _profiles.Location = new Point(12, 76); _profiles.Size = new Size(296, 330); _profiles.ItemHeight = RowHeight;
         _profiles.DrawItem += DrawProfile;
         _profiles.SelectedIndexChanged += (_, _) => { LoadProfileEditor(); _profiles.Invalidate(); };
         _profiles.DoubleClick += (_, _) => { if (CurProfile() is { } pr) E.ApplyProfile(pr, false); };
@@ -385,14 +501,14 @@ sealed class MainForm : Form
         using (var bg = new SolidBrush(T.ListBg)) g.FillRectangle(bg, e.Bounds);
         if (e.Index < 0 || e.Index >= E.S.Profiles.Count) return;
         var p = E.S.Profiles[e.Index];
-        float sc = DeviceDpi / 96f;
-        var r = new RectangleF(e.Bounds.X + 2, e.Bounds.Y + 3 * sc, e.Bounds.Width - 4, e.Bounds.Height - 6 * sc);
-        if ((e.State & DrawItemState.Selected) != 0) T.Panel(g, r, 10 * sc, T.Ghost, T.Ghost);
+        float sc = Sc;
+        var r = new RectangleF(e.Bounds.X + 2 * sc, e.Bounds.Y + 3 * sc, e.Bounds.Width - 4 * sc, e.Bounds.Height - 6 * sc);
+        if ((e.State & DrawItemState.Selected) != 0) T.Panel(g, r, 10 * sc, T.Ghost, T.Ghost, sc);
         bool active = p.Id == E.S.ActiveProfileId;
         if (active) using (var b = new SolidBrush(T.Ok)) g.FillEllipse(b, r.X + 12 * sc, r.Y + r.Height / 2 - 4 * sc, 8 * sc, 8 * sc);
-        TextRenderer.DrawText(g, p.Name, T.Semi, new Rectangle((int)(r.X + 28 * sc), (int)r.Y, (int)(r.Width - 28 * sc), (int)r.Height), T.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, p.Name, T.At(T.Semi, sc), new Rectangle((int)(r.X + 28 * sc), (int)r.Y, (int)(r.Width - 28 * sc), (int)r.Height), T.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         if (p.Hotkey is { Vk: > 0 } h)
-            TextRenderer.DrawText(g, h.ToString(), T.Mono, new Rectangle((int)r.X, (int)r.Y, (int)(r.Width - 10 * sc), (int)r.Height), T.Text3, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
+            TextRenderer.DrawText(g, h.ToString(), T.At(T.Mono, sc), new Rectangle((int)r.X, (int)r.Y, (int)(r.Width - 10 * sc), (int)r.Height), T.Text3, TextFormatFlags.VerticalCenter | TextFormatFlags.Right);
     }
 
     void SaveApps()
@@ -436,9 +552,9 @@ sealed class MainForm : Form
         b.ValueChanged += () => { set(); E.Save(); _app.RegisterHotkeys(); _app.SuspendHotkeys(); _profiles.Invalidate(); UpdateKeyWarnings(); };
     }
 
-    Control KeysPage()
+    NPage KeysPage()
     {
-        var page = Page();
+        var page = new NPage();
         var pk = Box(page, 24, 0, 620, 532);
         T.Lbl(pk, Loc.T("Горячие клавиши", "Hotkeys"), T.H2, T.Text, 18, 14);
         T.Lbl(pk, Loc.T("Щёлкните поле и нажмите сочетание. Backspace / Del / Esc — убрать.\n«+ / −» меняют монитор, на котором сейчас игра или активное окно.",
@@ -481,16 +597,16 @@ sealed class MainForm : Form
     }
 
     // ================= settings =================
-    Control SettingsPage()
+    NPage SettingsPage()
     {
-        var page = Page();
+        var page = new NPage();
         var pb = Box(page, 24, 0, 952, 250);
         T.Lbl(pb, Loc.T("Поведение", "Behavior"), T.H2, T.Text, 18, 14);
-        var lang = new NSegments(); pb.Controls.Add(lang);
+        var lang = new NSegments { Top = 14 }; pb.Controls.Add(lang);
         lang.SetItems(new[] { "English", "Русский" }, Loc.En ? 0 : 1);
-        lang.Location = new Point(952 - 18 - lang.Width, 14);
         lang.SelectedIndexChanged += (_, _) => _app.SetLanguage(lang.SelectedIndex == 1 ? "ru" : "en");
-        T.Lbl(pb, Loc.T("Язык / Language", "Language"), T.Body, T.Text2, lang.Left - 176, 23, 160, 22).TextAlign = ContentAlignment.MiddleRight;
+        var langName = T.Lbl(pb, Loc.T("Язык / Language", "Language"), T.Body, T.Text2, 0, 23, 160, 22); langName.TextAlign = ContentAlignment.MiddleRight;
+        _rightAligned.Add(() => { lang.Left = Px(952 - 18) - lang.Width; langName.Left = lang.Left - Px(176); });
         int y = 58;
         void Chk(string t, bool v, Action<bool> set)
         {
@@ -535,7 +651,7 @@ sealed class MainForm : Form
             "Made for NVIDIA graphics cards: vibrance and hue go through the NVIDIA driver and work only on displays connected to such a card. " +
             "Brightness, contrast and gamma go through Windows.\n" +
             "With HDR on, Windows may not apply brightness, contrast and gamma. The on-screen notice is not visible over games in exclusive full screen. " +
-            "Windows Night light and other color programs can conflict with this one."), T.Small, T.Text2, 28, 432, 700, 108);
+            "Windows Night light and other color programs can conflict with this one."), T.Small, T.Text2, 28, 432, 700, 96);
         Btn(page, Loc.T("Выйти из программы", "Exit the program"), 756, 484, 220, (_, _) => _app.ExitApp());
         return page;
     }

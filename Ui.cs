@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 
 namespace DeskColor;
 
@@ -19,10 +20,33 @@ static class T
 
     static bool Has(string f) => new InstalledFontCollection().Families.Any(x => x.Name == f);
     static readonly string Disp = Has("Bahnschrift") ? "Bahnschrift" : "Segoe UI";
+    /// <summary>Sizes for 100 % scaling. At() gives the font for the display the window is on.</summary>
     public static readonly Font
         H1 = new(Disp, 19.5f), H2 = new(Disp, 12.75f), Num = new(Disp, 12f), Osd = new(Disp, 15f),
         Body = new("Segoe UI", 10.5f), Semi = new("Segoe UI Semibold", 10.5f), Small = new("Segoe UI", 9.75f),
         Mono = new(Has("Cascadia Mono") ? "Cascadia Mono" : "Consolas", 8.5f);
+
+    /// <summary>Dpi of the main display when the program started: labels and TextRenderer turn points into pixels with it on every display.</summary>
+    static readonly int StartDpi = new Control().DeviceDpi;
+    static readonly Dictionary<(Font, int, bool), Font> Sized = new();
+
+    /// <summary>The font for a window drawn <paramref name="s"/> times larger than at 100 % scaling, always whole pixels high.</summary>
+    /// <param name="f">One of the fonts above.</param>
+    /// <param name="s">1 at 100 %, 1.5 at 150 %.</param>
+    /// <param name="pixels">true for GDI+ text and edit boxes, false for labels and TextRenderer.</param>
+    public static Font At(Font f, float s, bool pixels = false)
+    {
+        if (s == 1 && StartDpi == 96 && !pixels) return f;
+        // The nearest size; a half goes down, so that no line gets longer than at 100 % compared with its place.
+        int px = (int)Math.Ceiling(Math.Ceiling(f.Size * 96 / 72) * s - .5);
+        if (Sized.TryGetValue((f, px, pixels), out var r)) return r;
+        // TextRenderer rounds up to the next pixel, a quarter less keeps it from taking one too many.
+        r = pixels ? new Font(f.FontFamily, px, f.Style, GraphicsUnit.Pixel) : new Font(f.FontFamily, (px - .25f) * 72 / StartDpi, f.Style);
+        return Sized[(f, px, pixels)] = r;
+    }
+
+    /// <summary>How many times larger than at 100 % scaling the window around this control is drawn.</summary>
+    public static float Sc(Control c) => (c.TopLevelControl as IScaled)?.Sc ?? 1;
 
     public static GraphicsPath Round(RectangleF r, float rad)
     {
@@ -51,14 +75,19 @@ static class T
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
     }
 
-    /// <summary>Glass panel: vertical gradient fill + 1px gradient edge.</summary>
-    public static void Panel(Graphics g, RectangleF r, float rad, Color top, Color bot)
+    /// <summary>Thickness of frames in whole pixels, so that they stay sharp: 1, from 200 % scaling on 2.</summary>
+    public static float Line(float s) => Math.Max(1, MathF.Floor(s + .01f));
+    /// <summary>Where the pen runs for a frame just inside of <paramref name="r"/>.</summary>
+    public static RectangleF Rim(RectangleF r, float s) => RectangleF.Inflate(r, -Line(s) / 2, -Line(s) / 2);
+
+    /// <summary>Glass panel: vertical gradient fill + gradient edge.</summary>
+    public static void Panel(Graphics g, RectangleF r, float rad, Color top, Color bot, float s)
     {
-        r = new RectangleF(r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1);
+        r = Rim(r, s);
         using var path = Round(r, rad);
         using (var f = new LinearGradientBrush(r, top, bot, 90f)) g.FillPath(f, path);
         using var eb = Edge(r);
-        using var pen = new Pen(eb, 1f);
+        using var pen = new Pen(eb, Line(s));
         g.DrawPath(pen, path);
     }
 
@@ -79,6 +108,22 @@ static class T
     }
 }
 
+/// <summary>A window that draws everything Sc times larger than at 100 % scaling.</summary>
+interface IScaled { float Sc { get; } }
+
+/// <summary>What Windows says about the display at a place on the desktop. --shots puts a made-up display here.</summary>
+static class Desk
+{
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point p, int nearest);
+    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out int x, out int y);
+
+    /// <summary>The display without its taskbar.</summary>
+    public static Func<Rectangle, Rectangle> Free = r => Screen.FromRectangle(r).WorkingArea;
+    /// <summary>Scaling of the display, 96 = 100 %.</summary>
+    public static Func<Rectangle, int> Dpi = r =>
+        GetDpiForMonitor(MonitorFromPoint(new Point(r.X + r.Width / 2, r.Y + r.Height / 2), 2), 0, out int x, out _) == 0 ? x : 96;
+}
+
 /// <summary>Base for painted controls with transparent background.</summary>
 abstract class NControl : Control
 {
@@ -90,7 +135,7 @@ abstract class NControl : Control
         ForeColor = T.Text;
         Font = T.Body;
     }
-    protected float Sc => DeviceDpi / 96f;
+    protected float Sc => T.Sc(this);
     protected bool Hover, Down;
     protected override void OnMouseEnter(EventArgs e) { Hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { Hover = false; Invalidate(); base.OnMouseLeave(e); }
@@ -111,7 +156,105 @@ sealed class NPanel : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         T.Hq(e.Graphics);
-        T.Panel(e.Graphics, ClientRectangle, 16 * DeviceDpi / 96f, T.PanelTop, T.PanelBot);
+        T.Panel(e.Graphics, ClientRectangle, 16 * T.Sc(this), T.PanelTop, T.PanelBot, T.Sc(this));
+    }
+}
+
+/// <summary>One tab. When the window is lower than the tab, the wheel, the Tab key and a thin bar at the right edge scroll it.</summary>
+sealed class NPage : Panel
+{
+    int _full, _top;       // height of the content; how much of it is above the upper edge
+    float _grab = -1;      // where the bar is held with the mouse
+    float _rest;           // of the wheel: touchpads send many steps smaller than a pixel
+    bool _hover;
+
+    public NPage() { SetStyle(ControlStyles.ResizeRedraw, true); BackColor = Color.Transparent; }
+
+    public bool Scrolls => _full > Height;
+
+    /// <summary>Call after placing the controls as if nothing were scrolled.</summary>
+    /// <param name="full">Height of the content in pixels.</param>
+    public void Placed(int full)
+    {
+        int top = _full > 0 ? _top * full / _full : 0;
+        _full = full; _top = 0;
+        ScrollTo(top);
+    }
+
+    public void ScrollTo(int top)
+    {
+        top = Math.Clamp(top, 0, Math.Max(0, _full - Height));
+        if (top == _top) return;
+        foreach (Control c in Controls) c.Top += _top - top;
+        _top = top;
+        Invalidate(true); // the glass shows the window behind it, so nothing can be moved as a finished picture
+    }
+
+    /// <summary>Scrolls to a control that got the focus from the keyboard. Under a mouse button nothing may slip away.</summary>
+    public void Reveal(Control c)
+    {
+        if (!Scrolls || MouseButtons != MouseButtons.None) return;
+        var r = RectangleToClient(c.RectangleToScreen(c.ClientRectangle));
+        int gap = (int)(14 * T.Sc(this));
+        if (r.Top < gap) ScrollTo(_top + r.Top - gap);
+        else if (r.Bottom > Height - gap) ScrollTo(_top + r.Bottom - Height + gap);
+    }
+
+    /// <summary>The movable part of the bar, in the free strip right of the panels.</summary>
+    RectangleF Bar(out float room)
+    {
+        float s = T.Sc(this), track = Height - 12 * s, len = Math.Max(40 * s, track * Height / _full);
+        room = track - len;
+        return new RectangleF(Width - 15 * s, room * _top / Math.Max(1, _full - Height), 6 * s, len);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (!Scrolls) return;
+        var g = e.Graphics; T.Hq(g);
+        var r = Bar(out _);
+        using (var p = T.Round(new RectangleF(r.X, 0, r.Width, Height - 12 * T.Sc(this)), r.Width / 2)) using (var b = new SolidBrush(T.Hair)) g.FillPath(b, p);
+        using (var p = T.Round(r, r.Width / 2)) using (var b = new SolidBrush(_hover || _grab >= 0 ? T.AccA : T.AccB)) g.FillPath(b, p);
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); ScrollTo(_top); }
+    protected override void OnMouseWheel(MouseEventArgs e) { Wheel(e); base.OnMouseWheel(e); }
+    public void Wheel(MouseEventArgs e)
+    {
+        if (!Scrolls || e is HandledMouseEventArgs { Handled: true }) return;
+        int lines = SystemInformation.MouseWheelScrollLines; // -1: a whole page
+        _rest += e.Delta / 120f * (lines < 0 ? Height * .9f : lines * 20 * T.Sc(this));
+        int px = (int)_rest; _rest -= px;
+        ScrollTo(_top - px);
+        if (e is HandledMouseEventArgs h) h.Handled = true;
+    }
+
+    bool OnBar(MouseEventArgs e) => Scrolls && e.X >= Width - 22 * T.Sc(this);
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && OnBar(e))
+        {
+            var r = Bar(out _);
+            if (e.Y >= r.Top && e.Y <= r.Bottom) _grab = e.Y - r.Top;
+            else ScrollTo(_top + (int)(Height * .9f) * (e.Y < r.Top ? -1 : 1));
+        }
+        base.OnMouseDown(e);
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (_grab >= 0) { Bar(out float room); if (room > 0) ScrollTo((int)((e.Y - _grab) / room * (_full - Height))); }
+        if (_hover != OnBar(e)) { _hover = !_hover; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e) { if (_grab >= 0) { _grab = -1; Invalidate(); } base.OnMouseUp(e); }
+    protected override void OnMouseLeave(EventArgs e) { if (_hover) { _hover = false; Invalidate(); } base.OnMouseLeave(e); }
+
+    /// <summary>The scrolling tab around a control, or null when there is nothing to scroll.</summary>
+    public static NPage? Around(Control c)
+    {
+        for (var p = c.Parent; p != null; p = p.Parent) if (p is NPage { Scrolls: true } page) return page;
+        return null;
     }
 }
 
@@ -142,7 +285,7 @@ sealed class NButton : NControl
         else
         {
             var c = Down ? Color.FromArgb(10, 11, 14) : Hover ? Color.FromArgb(27, 30, 37) : T.Ghost;
-            T.Panel(g, r, rad, c, c);
+            T.Panel(g, r, rad, c, c, Sc);
             TextRenderer.DrawText(g, Text, Font, Rectangle.Round(r), Enabled ? T.GhostText : T.Text3, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
     }
@@ -184,7 +327,11 @@ sealed class NSlider : NControl
     protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left) SetFromX(e.X); base.OnMouseDown(e); }
     protected override void OnMouseMove(MouseEventArgs e) { if (e.Button == MouseButtons.Left) SetFromX(e.X); base.OnMouseMove(e); }
     protected override void OnMouseDoubleClick(MouseEventArgs e) { Value = DefaultValue; base.OnMouseDoubleClick(e); }
-    protected override void OnMouseWheel(MouseEventArgs e) { Value += Math.Sign(e.Delta); ((HandledMouseEventArgs)e).Handled = true; }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (!Focused && NPage.Around(this) != null) { base.OnMouseWheel(e); return; } // scrolling past must not change the colors
+        Value += Math.Sign(e.Delta); ((HandledMouseEventArgs)e).Handled = true;
+    }
     protected override void OnEnter(EventArgs e) { Invalidate(); base.OnEnter(e); }
     protected override void OnLeave(EventArgs e) { Invalidate(); base.OnLeave(e); }
     protected override bool IsInputKey(Keys k) => k is Keys.Left or Keys.Right or Keys.Up or Keys.Down || base.IsInputKey(k);
@@ -215,19 +362,21 @@ sealed class NSegments : NControl
     public void SetItems(IEnumerable<string> items, int sel)
     {
         Items.Clear(); Items.AddRange(items); _sel = Math.Clamp(sel, 0, Math.Max(0, Items.Count - 1));
-        using var g = CreateGraphics();
-        Width = (int)(Items.Sum(i => TextRenderer.MeasureText(g, i, Font).Width + 28 * Sc) + 8 * Sc);
+        Fit();
         Invalidate();
     }
+
+    /// <summary>The width follows the texts at the present scaling.</summary>
+    public void Fit() => Width = (int)(Items.Sum(CellWidth) + 8 * Sc);
+    float CellWidth(string text) => TextRenderer.MeasureText(text, Font).Width + 28 * Sc;
 
     List<RectangleF> Cells()
     {
         var res = new List<RectangleF>();
-        using var g = CreateGraphics();
         float x = 4 * Sc;
         foreach (var it in Items)
         {
-            float w = TextRenderer.MeasureText(g, it, Font).Width + 28 * Sc;
+            float w = CellWidth(it);
             res.Add(new RectangleF(x, 4 * Sc, w, Height - 8 * Sc)); x += w;
         }
         return res;
@@ -236,7 +385,7 @@ sealed class NSegments : NControl
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; T.Hq(g);
-        T.Panel(g, ClientRectangle, 12 * Sc, T.Ghost, T.Ghost);
+        T.Panel(g, ClientRectangle, 12 * Sc, T.Ghost, T.Ghost, Sc);
         var cells = Cells();
         for (int i = 0; i < cells.Count; i++)
         {
@@ -273,11 +422,11 @@ sealed class NCheck : NControl
         using (var p = T.Round(r, r.Height / 2))
         {
             if (_on) { using var b = new LinearGradientBrush(r, T.AccA, T.AccB, 0f); g.FillPath(b, p); }
-            else T.Panel(g, r, r.Height / 2, T.Field, T.Field);
+            else T.Panel(g, r, r.Height / 2, T.Field, T.Field, Sc);
         }
         float k = 14 * Sc, kx = _on ? r.Right - k - 3 * Sc : r.X + 3 * Sc;
         using (var b = new SolidBrush(_on ? T.AccText : T.Text2)) g.FillEllipse(b, kx, Height / 2f - k / 2, k, k);
-        TextRenderer.DrawText(g, Text, Font, new Point((int)(r.Right + 12 * Sc), (int)(Height / 2f - Font.Height / 2f)), Hover ? T.Text : T.Text);
+        TextRenderer.DrawText(g, Text, Font, new Point((int)(r.Right + 12 * Sc), (int)(Height / 2f - TextRenderer.MeasureText(Text, Font).Height / 2f)), T.Text);
     }
     protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
 }
@@ -329,11 +478,11 @@ sealed class NField : NControl
     protected override void OnPaint(PaintEventArgs e)
     {
         T.Hq(e.Graphics);
-        var r = new RectangleF(.5f, .5f, Width - 1, Height - 1);
+        var r = T.Rim(ClientRectangle, Sc);
         using var p = T.Round(r, 10 * Sc);
         using (var b = new SolidBrush(T.Field)) e.Graphics.FillPath(b, p);
-        if (Box.Focused) { using var eb = T.Edge(r); using var pen = new Pen(eb); e.Graphics.DrawPath(pen, p); }
-        else { using var pen = new Pen(T.Track); e.Graphics.DrawPath(pen, p); }
+        if (Box.Focused) { using var eb = T.Edge(r); using var pen = new Pen(eb, T.Line(Sc)); e.Graphics.DrawPath(pen, p); }
+        else { using var pen = new Pen(T.Track, T.Line(Sc)); e.Graphics.DrawPath(pen, p); }
     }
 }
 
@@ -349,14 +498,14 @@ sealed class HotkeyBox : NControl
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; T.Hq(g);
-        var r = new RectangleF(.5f, .5f, Width - 1, Height - 1);
+        var r = T.Rim(ClientRectangle, Sc);
         using var p = T.Round(r, 9 * Sc);
         using (var b = new SolidBrush(T.Field)) g.FillPath(b, p);
-        if (Focused) { using var eb = T.Edge(r); using var pen = new Pen(eb); g.DrawPath(pen, p); }
-        else { using var pen = new Pen(T.Track); g.DrawPath(pen, p); }
+        if (Focused) { using var eb = T.Edge(r); using var pen = new Pen(eb, T.Line(Sc)); g.DrawPath(pen, p); }
+        else { using var pen = new Pen(T.Track, T.Line(Sc)); g.DrawPath(pen, p); }
         var txt = _v?.ToString();
         var show = Focused ? (string.IsNullOrEmpty(txt) ? Loc.T("нажмите сочетание…", "press a combination…") : txt) : (string.IsNullOrEmpty(txt) ? Loc.T("не задано", "not set") : txt);
-        TextRenderer.DrawText(g, show, string.IsNullOrEmpty(txt) ? T.Small : T.Semi,
+        TextRenderer.DrawText(g, show, T.At(string.IsNullOrEmpty(txt) ? T.Small : T.Semi, Sc),
             new Rectangle((int)(12 * Sc), 0, Width, Height), string.IsNullOrEmpty(txt) ? T.Text3 : T.Text, TextFormatFlags.VerticalCenter);
     }
     protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }

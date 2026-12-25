@@ -9,7 +9,7 @@ static class Program
         int shots = Array.IndexOf(args, "--shots");
         if (shots >= 0)
         {
-            if (shots + 1 < args.Length) Demo.Render(args[shots + 1], args.Contains("--lang=ru") ? "ru" : "en");
+            if (shots + 1 < args.Length) Demo.Render(args[shots + 1], args);
             return;
         }
         using var mutex = new Mutex(true, "DeskColor.Single", out bool first);
@@ -85,7 +85,7 @@ sealed class AppContext : ApplicationContext
         _msg.DisplayChanged += () =>
         {
             var t = new System.Windows.Forms.Timer { Interval = 1500 };
-            t.Tick += (_, _) => { t.Dispose(); E.RefreshDisplays(); E.ApplyAll(); _form?.ReloadDisplays(); };
+            t.Tick += (_, _) => { t.Dispose(); E.RefreshDisplays(); E.ApplyAll(); _form?.ReloadDisplays(); _form?.FitDisplay(); };
             t.Start();
         };
 
@@ -124,7 +124,7 @@ sealed class AppContext : ApplicationContext
         {
             BuildTrayMenu();
             if (_form is not { IsDisposed: false } old) return;
-            _form = new MainForm(this) { StartPosition = FormStartPosition.Manual, Location = old.Location, OpenTab = old.OpenTab };
+            _form = new MainForm(this) { StartPosition = FormStartPosition.Manual, Bounds = old.Bounds, OpenTab = old.OpenTab };
             _form.Show();
             old.Dispose();
             RegisterHotkeys();
@@ -212,12 +212,13 @@ sealed class AppContext : ApplicationContext
 sealed class OsdForm : Form
 {
     string _a = "", _b = "";
+    float _s = 1; // 1.5 on a display scaled to 150 %
     readonly System.Windows.Forms.Timer _t = new() { Interval = 1600 };
 
     public OsdForm()
     {
         FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
-        BackColor = T.PanelBot; Opacity = 0.95; DoubleBuffered = true;
+        BackColor = T.PanelBot; Opacity = 0.95; DoubleBuffered = true; AutoScaleMode = AutoScaleMode.None;
         _t.Tick += (_, _) => { _t.Stop(); Hide(); };
     }
     protected override bool ShowWithoutActivation => true;
@@ -227,23 +228,23 @@ sealed class OsdForm : Form
     }
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); int r = 2; DwmSetWindowAttribute(Handle, 33, ref r, 4); }
+    protected override void OnDpiChanged(DpiChangedEventArgs e) { e.Cancel = true; base.OnDpiChanged(e); } // Popup() has set the size already
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics; T.Hq(g);
-        float s = DeviceDpi / 96f;
-        T.Panel(g, ClientRectangle, 8 * s, T.PanelTop, T.PanelBot);
-        T.GradText(g, _a, T.Osd, new RectangleF(18 * s, 12 * s, Width, 30 * s), T.NumA, T.NumB);
-        TextRenderer.DrawText(g, _b, T.Small, new Point((int)(19 * s), (int)(46 * s)), T.Text2);
+        T.Panel(g, ClientRectangle, 8 * _s, T.PanelTop, T.PanelBot, _s);
+        T.GradText(g, _a, T.At(T.Osd, _s, pixels: true), new RectangleF(18 * _s, 12 * _s, Width, 30 * _s), T.NumA, T.NumB);
+        TextRenderer.DrawText(g, _b, T.At(T.Small, _s), new Point((int)(19 * _s), (int)(46 * _s)), T.Text2);
     }
 
     public void Popup(string a, string b)
     {
         _a = a; _b = b;
-        float s = DeviceDpi / 96f;
-        int w = (int)(Math.Max(TextRenderer.MeasureText(a, T.Osd).Width, TextRenderer.MeasureText(b, T.Small).Width) + 44 * s);
         var (_, mon) = Native.ForegroundMonitor();
-        Bounds = new Rectangle(mon.Left + (mon.Width - w) / 2, mon.Top + (int)(60 * s), w, (int)(76 * s));
+        _s = Desk.Dpi(mon) / 96f; // of the display it appears on now, not of the one it was on before
+        int w = (int)(Math.Max(TextRenderer.MeasureText(a, T.At(T.Osd, _s)).Width, TextRenderer.MeasureText(b, T.At(T.Small, _s)).Width) + 44 * _s);
+        Bounds = new Rectangle(mon.Left + (mon.Width - w) / 2, mon.Top + (int)(60 * _s), w, (int)(76 * _s));
         Invalidate();
         if (!Visible) Show();
         _t.Stop(); _t.Start();

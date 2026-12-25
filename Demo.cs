@@ -1,10 +1,12 @@
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Reflection;
 
 namespace DeskColor;
 
 /// <summary>
 /// Pictures for the README: DeskColor.exe --shots folder --lang=en|ru saves every tab as PNG.
+/// --scale=1.5 shows the window as on a display scaled to 150 %, --area=1920x1008 as on one with that much free space.
 /// Displays, profiles and keys are made up. Nothing on the PC changes: no colors, driver calls, registry,
 /// settings file, hotkeys or tray icon. The window is drawn outside the visible screen and never takes focus.
 /// </summary>
@@ -12,16 +14,34 @@ static class Demo
 {
     static readonly string[] Tabs = { "color", "profiles", "hotkeys", "settings" };
 
-    public static void Render(string folder, string lang)
+    static Size _area = new(100000, 100000); // free space of the made-up display
+
+    public static void Render(string folder, string[] args)
     {
-        Loc.Set(lang);
+        string Arg(string name, string normal) => args.FirstOrDefault(a => a.StartsWith(name))?[name.Length..] ?? normal;
+        Loc.Set(Arg("--lang=", "en"));
+        if (Arg("--area=", "").Split('x') is [var w, var h]) _area = new Size(int.Parse(w), int.Parse(h));
+        PretendScaling(float.Parse(Arg("--scale=", "1"), CultureInfo.InvariantCulture));
         CultureInfo.CurrentCulture = new CultureInfo(Loc.En ? "en-US" : "ru-RU"); // 1.25 or 1,25
-        ApplicationConfiguration.Initialize();
         Directory.CreateDirectory(folder);
 
         NvApi.Pretend(NvState.Ok);
         using var form = Window(new AppContext(MakeEngine()));
         for (int i = 0; i < Tabs.Length; i++) { form.OpenTab = i; Shot(form, Path.Combine(folder, Tabs[i] + ".png")); }
+    }
+
+    /// <summary>
+    /// Makes WinForms believe that the main display has this scaling: the DeviceDpi of every control follows. The real display and
+    /// its settings are not touched, so the pictures are the same on every PC. WinForms keeps the number in a property without a
+    /// public setter, and asks Windows again for every window unless the program is only "system aware".
+    /// </summary>
+    static void PretendScaling(float scale)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.SetHighDpiMode(HighDpiMode.SystemAware);
+        Type.GetType("System.Windows.Forms.ScaleHelper, System.Windows.Forms.Primitives", true)!
+            .GetProperty("InitialSystemDpi", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, (int)MathF.Round(96 * scale));
     }
 
     /// <summary>An engine without a data folder: it never touches the disk or the hardware.</summary>
@@ -56,6 +76,7 @@ static class Demo
 
     public static MainForm Window(AppContext app)
     {
+        Desk.Free = r => new Rectangle(r.Location, _area); // keeps the window where it is: outside the screen
         var f = new MainForm(app) { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false };
         f.Show();
         return f;
