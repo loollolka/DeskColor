@@ -15,7 +15,7 @@
     <PublishSingleFile>true</PublishSingleFile>
     <NoWarn>WFO1000</NoWarn>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Product>DeskColor</Product>
     <Description>Desktop color settings for NVIDIA graphics cards</Description>
   </PropertyGroup>
